@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../server/db.js';
 import { initAdmin } from '../server/auth.js';
 import { createApp } from '../server/app.js';
-import { RATING_ITEMS, QCDS_RULE as TEN_POINT_RULE, ratingGrade } from '../shared/rating.js';
+import { RATING_ITEMS, QCDS_RULE as TEN_POINT_RULE, ratingGrade, defaultRatingMonth } from '../shared/rating.js';
 const QCDS_RULE = { ...TEN_POINT_RULE, items: TEN_POINT_RULE.items.map(item => ({ ...item, max: 100 })) };
 import { parseRatingSuppliers, supplierTemplate } from '../server/rating-excel.js';
 import { parseAssignmentWorkbook } from '../server/rating-assignment-import.js';
@@ -58,6 +58,24 @@ async function fixture(t) {
   const submit = (month, supplierId, session, factor = 1, revision = 0) => call(`/months/${month}/scores/${supplierId}`, { revision, status: 'submitted', scores: scores(factor), notes: Object.fromEntries(RATING_ITEMS.map(i => [i.id, '合成订单依据'])), verified: true }, 'PUT', session);
   return { db, ratingDb, origin, request, login, call, admin, user, supplier, assign, scores, submit };
 }
+test('管理员和评价人从已授权月份选默认值，未分配账号不借用他人的月份', async t => {
+  const f = await fixture(t), a = await f.user('month-a'), b = await f.user('month-b'), none = await f.user('month-none'), id = await f.supplier();
+  for (const month of ['2025-12', '2026-10', '2026-11']) await f.call('/months', { month });
+  await f.assign('2026-10', id, [a.user.id, b.user.id]);
+  await f.assign('2026-11', id, [a.user.id]);
+  const selected = async session => defaultRatingMonth((await f.call('/bootstrap', null, 'GET', session)).months);
+  assert.equal(await selected(f.admin), '2026-11');
+  assert.equal(await selected(a), '2026-11');
+  assert.equal(await selected(b), '2026-10');
+  assert.equal(await selected(none), '');
+  await f.call('/months/2026-11/pause', { revision: 1 });
+  assert.equal(await selected(f.admin), '2026-10');
+  assert.equal(await selected(a), '2026-10');
+  await f.call('/months/2026-10/pause', { revision: 1 });
+  assert.equal(await selected(a), '2026-11');
+  assert.equal(await selected(b), '2026-10');
+  assert.equal(await selected(f.admin), '2025-12');
+});
 test('10分制无需核实勾选即可提交，仍校验分数并保留填写的依据', async t => {
   const f = await fixture(t), a = await f.user('ten-point'), id = await f.supplier();
   await f.call('/rules', { ...TEN_POINT_RULE, baseId: (await f.call('/bootstrap')).rule.id });
