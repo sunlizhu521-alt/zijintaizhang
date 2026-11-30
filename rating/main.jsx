@@ -178,7 +178,6 @@ function ScoreRules({ rule, currentMonth }) {
   const weighted = isWeightedRule(rule);
   return <section className="panel scoring-rules"><h2>评分规则 · {currentMonth ? '本月' : '最新'} V{rule.id}</h2>
     <p className="muted">{weighted ? '交付分、服务分各100分；贡献分 = 交付分 × 20% + 服务分 × 10%，满分30。各项按满分填写，10 分制可保留一位小数；评分依据选填，参考区间之外的分数也可填写。' : '总分 100 分；A ≥ 90，B ≥ 80，C ≥ 70，D ＜ 70。每项按实际履约情况填写 0 至该项满分的整数；评分依据选填。'}</p>
-    {weighted && <><p className="muted">每月每项填一个分数；核实无相关事件可手动给满分，未知情况不能按满分处理。各评价人独立计算后取平均，暂不评综合等级。</p>{rule.cap && <p className="notice">{rule.items.find(i => i.id === rule.cap.itemId)?.name} ≤ {ratingBandScore(rule.items.find(i => i.id === rule.cap.itemId), rule.cap.threshold)} 分时，个人交付分最高 {rule.cap.max} 分。</p>}</>}
     <details open={weighted}><summary>查看 {rule.items.length} 项评分标准和参考分档</summary>
       {!weighted && <div className="rule-bands">{RATING_BANDS.map(([factor, label], n) => <span key={factor}>第{n + 1}档：{label}</span>)}</div>}
       <div className="scroll"><table><thead><tr><th>维度</th><th>评分项目</th><th>满分</th>{weighted && <th>组内权重</th>}<th>评价标准</th><th>{weighted ? '参考区间（项目分值）' : '参考分值'}</th></tr></thead><tbody>{rule.items.map(item => <tr key={item.id}><td>{item.group}</td><td>{item.name}</td><td>{item.max}</td>{weighted && <td>{item.weight}%</td>}<td className="rule-standard">{item.standard}</td><td className="reference-text">{ratingReferenceText(rule, item)}</td></tr>)}</tbody></table></div>

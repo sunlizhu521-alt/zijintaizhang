@@ -27,6 +27,7 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && ((req.get('origin') && req.get('origin') !== (publicOrigin || `${req.protocol}://${req.get('host')}`)) || req.get('sec-fetch-site') === 'cross-site')) throw fail('请求来源不匹配', 403);
     next();
   });
+  api.use('/months/:month/scores/submit', express.json({ limit: '16mb' }));
   api.use(express.json({ limit: '128kb' }));
   api.use((req, res, next) => { if (['POST', 'PUT', 'PATCH'].includes(req.method) && !req.is('multipart/form-data') && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))) throw fail('请求内容必须是JSON对象'); next(); });
   api.get('/health', (_req, res) => res.json({ status: 'ok', app: 'gongyingshangpingji', release: process.env.RELEASE_SHA || 'local' }));
@@ -73,17 +74,16 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
     history(db, req.user, '调整评价范围', month, supplierId, { before, after: data });
     return { ok: true };
   })));
-  api.put('/months/:month/scores/:supplier', auth.requirePermission('rate'), (req, res) => res.json(transaction(db, () => {
-    const month = req.params.month, supplierId = req.params.supplier;
-    const a = assignment(db, month, supplierId, req.user, true);
-    if (!a.raters.some(r => r.id === req.user.id)) throw fail('未被指定为此供应商的评价人', 403);
-    const m = monthRow(db, month); checkRule(m, req.body.ruleId);
-    const before = decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplierId, req.user.id));
-    checkRevision(before, req.body.revision);
+  function saveScore(user, month, supplierId, body) {
+    const a = assignment(db, month, supplierId, user, true);
+    if (!a.raters.some(r => r.id === user.id)) throw fail('未被指定为此供应商的评价人', 403);
+    const m = monthRow(db, month); checkRule(m, body.ruleId);
+    const before = decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplierId, user.id));
+    checkRevision(before, body.revision);
     if (before?.status === 'submitted') throw fail('请先撤回已提交评分再修改', 409);
-    const { scores, notes, verified } = req.body;
+    const { scores, notes, verified } = body;
     if (!scores || typeof scores !== 'object' || Array.isArray(scores) || !notes || typeof notes !== 'object' || Array.isArray(notes)) throw fail('评分内容无效');
-    if (!['draft', 'submitted'].includes(req.body.status)) throw fail('评分状态无效');
+    if (!['draft', 'submitted'].includes(body.status)) throw fail('评分状态无效');
     const rule = rules(db, m.rule_id), items = rule.items;
     const values = {}, evidence = {};
     for (const item of items) {
@@ -91,13 +91,26 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
       if (value !== null && value !== undefined && !validRatingScore(rule, item, value)) throw fail(`${item.name}须为0至${item.max}分${rule.model === 'ds' && item.max === 10 ? '，最多一位小数' : '的整数'}`);
       values[item.id] = value ?? null;
       evidence[item.id] = textValue(notes[item.id] || '', `${item.name}依据`, 2000, false);
-      if (req.body.status === 'submitted' && values[item.id] === null) throw fail(`${item.name}未填写`);
+      if (body.status === 'submitted' && values[item.id] === null) throw fail(`${item.name}未填写`);
     }
-    if (req.body.status === 'submitted' && verified !== true) throw fail('请确认已核实当月业务和评分依据');
-    const data = { scores: values, notes: evidence, verified: verified === true, raterName: req.user.displayName };
-    db.prepare('INSERT INTO rating_scores(month,supplier_id,user_id,status,data_json,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(month,supplier_id,user_id) DO UPDATE SET status=excluded.status,data_json=excluded.data_json,updated_at=excluded.updated_at,revision=revision+1').run(month, supplierId, req.user.id, req.body.status, JSON.stringify(data), now());
-    history(db, req.user, req.body.status === 'submitted' ? '提交评分' : '保存草稿', month, supplierId, { before, after: data });
-    return decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplierId, req.user.id));
+    if (body.status === 'submitted' && verified !== true) throw fail('请确认已核实当月业务和评分依据');
+    const data = { scores: values, notes: evidence, verified: verified === true, raterName: user.displayName };
+    db.prepare('INSERT INTO rating_scores(month,supplier_id,user_id,status,data_json,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(month,supplier_id,user_id) DO UPDATE SET status=excluded.status,data_json=excluded.data_json,updated_at=excluded.updated_at,revision=revision+1').run(month, supplierId, user.id, body.status, JSON.stringify(data), now());
+    history(db, user, body.status === 'submitted' ? '提交评分' : '保存草稿', month, supplierId, { before, after: data });
+    return decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplierId, user.id));
+  }
+  api.put('/months/:month/scores/:supplier', auth.requirePermission('rate'), (req, res) => res.json(transaction(db, () => saveScore(req.user, req.params.month, req.params.supplier, req.body))));
+  api.post('/months/:month/scores/submit', auth.requirePermission('rate'), (req, res) => res.json(transaction(db, () => {
+    const { entries, ruleId } = req.body;
+    if (!Array.isArray(entries) || !entries.length || entries.length > 500) throw fail('请提交1至500家供应商的评分');
+    const seen = new Set();
+    const scores = entries.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.supplierId !== 'string' || !entry.supplierId || seen.has(entry.supplierId)) throw fail('供应商名单无效或重复');
+      seen.add(entry.supplierId);
+      try { return saveScore(req.user, req.params.month, entry.supplierId, { ...entry, ruleId, status: 'submitted' }); }
+      catch (error) { if (error.status) error.message = `第${index + 1}家供应商：${error.message}；本次全部未提交`; throw error; }
+    });
+    return { scores };
   })));
   api.post('/months/:month/scores/:supplier/withdraw', auth.requirePermission('rate'), (req, res) => res.json(transaction(db, () => {
     const { month, supplier } = req.params;

@@ -83,6 +83,62 @@ test('10分制支持低分零分空依据，仍校验分数和核实状态，保
   assert.match(valueAt(book.getWorksheet('个人评分'), '评分依据'), /合成：急单按约处理/);
   assert.match(valueAt(book.getWorksheet('规则说明'), '参考区间(项目分值)'), /9—10分/);
 });
+test('一键提交支持未保存分数和空依据，整批校验失败不保存任何评分或操作记录', async t => {
+  const f = await fixture(t), a = await f.user('batch-rater'), b = await f.user('batch-other');
+  await f.call('/rules', { ...TEN_POINT_RULE, baseId: (await f.call('/bootstrap')).rule.id });
+  await f.call('/months', { month: '2026-11' });
+  const ids = [];
+  for (const name of ['batch-a', 'batch-b', 'batch-c', 'batch-d', 'batch-e', 'batch-other']) ids.push(await f.supplier(name));
+  for (const id of ids.slice(0, 5)) await f.assign('2026-11', id, [a.user.id]);
+  await f.assign('2026-11', ids[5], [b.user.id]);
+  const entries = ids.slice(0, 5).map(supplierId => ({ supplierId, revision: 0, scores: Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, 8.5])), notes: {}, verified: true }));
+  entries[0].scores.urgent = 0;
+  const path = '/months/2026-11/scores/submit';
+  const before = await f.call('/months/2026-11'), history = await f.call('/history?month=2026-11');
+  const reject = async (body, status = 400) => {
+    await f.call(path, body, 'POST', a, status);
+    assert.deepEqual(await f.call('/months/2026-11'), before);
+    assert.deepEqual(await f.call('/history?month=2026-11'), history);
+  };
+  for (const value of [null, -1, 10.1, 8.55, '8.5']) await reject({ entries: [entries[0], { ...entries[1], scores: { ...entries[1].scores, urgent: value } }] });
+  await reject({ entries: [entries[0], { ...entries[1], verified: false }] });
+  await reject({ entries: [entries[0], { ...entries[1], revision: 9 }] }, 409);
+  await reject({ entries: [entries[0], { ...entries[1], supplierId: ids[5] }] }, 403);
+  await reject({ entries: [entries[0], entries[0]] });
+  for (const invalid of [[], {}, [null], Array(501).fill(entries[0])]) await reject({ entries: invalid });
+  await reject({ entries, ruleId: 0 }, 409);
+  assert.equal((await f.request(base + path, { body: { entries } })).status, 401);
+  assert.equal((await f.request(base + path, { session: a, body: { entries }, headers: { 'X-CSRF-Token': 'bad' } })).status, 403);
+  // A normal batch can exceed the single-row JSON limit when optional evidence is filled.
+  for (const entry of entries.slice(1)) entry.notes = Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, '依据'.repeat(1000)]));
+  assert.ok(Buffer.byteLength(JSON.stringify({ entries })) > 128 * 1024);
+  const result = await f.call(path, { entries }, 'POST', a);
+  assert.equal(result.scores.length, 5);
+  assert.ok(result.scores.every(s => s.status === 'submitted' && s.revision === 1 && s.user_id === a.user.id));
+  const view = await f.call('/months/2026-11', null, 'GET', a);
+  assert.equal(view.scores.find(s => s.supplier_id === ids[0]).notes.urgent, '');
+  assert.equal(view.scores.find(s => s.supplier_id === ids[1]).scores.urgent, 8.5);
+  assert.equal(view.summaries.find(s => s.supplierId === ids[0]).groups['交付'], 68);
+  await f.call(path, { entries }, 'POST', a, 409);
+  assert.deepEqual(await f.call('/months/2026-11', null, 'GET', a), view);
+});
+test('一键提交遵守暂停、结月、不参评和评分权限限制', async t => {
+  const f = await fixture(t), a = await f.user('batch-state'), id = await f.supplier();
+  await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id]);
+  const path = '/months/2026-11', body = { entries: [{ supplierId: id, revision: 0, scores: f.scores(1), notes: {}, verified: true }] };
+  await f.call(path + '/pause', { revision: 1 });
+  await f.call(path + '/scores/submit', body, 'POST', a, 409);
+  await f.call(path + '/resume', { revision: 2 });
+  await f.call(path + `/assignments/${id}`, { revision: 1, userIds: [a.user.id], exempt: true, reason: '合成不参评' }, 'PUT');
+  await f.call(path + '/scores/submit', body, 'POST', a, 409);
+  await f.call(path + `/assignments/${id}`, { revision: 2, userIds: [a.user.id], exempt: false }, 'PUT');
+  f.ratingDb.prepare('UPDATE users SET permissions_json=? WHERE id=?').run('["dashboard"]', a.user.id);
+  await f.call(path + '/scores/submit', body, 'POST', a, 403);
+  f.ratingDb.prepare('UPDATE users SET permissions_json=? WHERE id=?').run('["rate"]', a.user.id);
+  await f.call(path + '/close', { revision: 3, confirmPartial: true, reason: '合成测试' });
+  await f.call(path + '/scores/submit', body, 'POST', a, 409);
+  assert.equal(f.ratingDb.prepare('SELECT count(*) n FROM rating_scores').get().n, 0);
+});
 test('D/S个人先封顶再平均，缺失规则令牌拒绝写入，新旧模型跨期分开', async t => {
   const f = await fixture(t), a = await f.user('ds-a'), b = await f.user('ds-b'), supplierId = await f.supplier();
   await f.call('/months', { month: '2026-10' }); await f.assign('2026-10', supplierId, [a.user.id]);

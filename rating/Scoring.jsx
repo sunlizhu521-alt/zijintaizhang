@@ -1,33 +1,48 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { api } from './api.js';
-import { RATING_ITEMS, RATING_MONTH_LABELS, calculateRating, isWeightedRule, roundScore } from '../shared/rating.js';
+import { RATING_ITEMS, RATING_MONTH_LABELS, calculateRating, isWeightedRule, roundScore, validRatingScore } from '../shared/rating.js';
 import './scoring-weighted.css';
 
 const scoreDraft = saved => ({ scores: saved?.scores || {}, notes: saved?.notes || {}, verified: saved?.verified || false, revision: saved?.revision || 0, status: saved?.status || 'draft' });
 const scoreText = value => value == null ? '—' : roundScore(value).toFixed(1);
 
 export default function Scoring({ bundle, user, perform, busy, Modal }) {
+  const rowRefs = useRef(new Map());
   const assigned = bundle.assignments.filter(a => a.raters.some(r => r.id === user.id));
   const scores = new Map(bundle.scores.filter(s => s.user_id === user.id).map(s => [s.supplier_id, s]));
   const expected = assigned.filter(a => !a.exempt).length;
   const submitted = assigned.filter(a => !a.exempt && scores.get(a.supplier_id)?.status === 'submitted').length;
   const weighted = isWeightedRule(bundle.rule);
+  async function submitAll() {
+    const pending = assigned.filter(a => !a.exempt && !rowRefs.current.get(a.supplier_id)?.isSubmitted);
+    const result = await perform(() => {
+      const entries = pending.map(a => {
+        const draft = rowRefs.current.get(a.supplier_id)?.draft;
+        if (!draft) throw new Error(`${a.name}：评分尚未加载，请稍后重试`);
+        const invalid = bundle.rule.items.find(item => !validRatingScore(bundle.rule, item, draft.scores[item.id]));
+        if (invalid) throw new Error(`${a.name}：请填写有效的“${invalid.name}”分数；本次全部未提交`);
+        if (!draft.verified) throw new Error(`${a.name}：请先勾选“已核实”；本次全部未提交`);
+        return { ...draft, supplierId: a.supplier_id };
+      });
+      return api(`/months/${bundle.month.month}/scores/submit`, { method: 'POST', body: { ruleId: bundle.rule.id, entries } });
+    }, `${bundle.month.month}：已提交 ${pending.length} 家供应商评分并计入汇总`);
+    if (result) result.scores.forEach(score => rowRefs.current.get(score.supplier_id)?.acceptSaved(score));
+  }
   return <>
     <div className="stats">{[['本月应评', expected], ['已提交', submitted], ['待提交', expected - submitted], ['月份状态', RATING_MONTH_LABELS[bundle.month.status]]].map(([title, value]) => <div className="stat" key={title}><span>{title}</span><strong>{value}</strong></div>)}</div>
     <section className="panel scoring-panel">
-      <div className="section-heading"><div><h2>我的供应商评分</h2><p className="muted">全部 {assigned.length} 家供应商，每家一行。填写 {bundle.rule.items.length} 项分数后逐行保存或提交，评分依据选填。</p></div><span className="tag">本月规则 V{bundle.rule.id}</span></div>
+      <div className="section-heading"><div><h2>我的供应商评分</h2><p className="muted">全部 {assigned.length} 家供应商，每家一行。填写 {bundle.rule.items.length} 项分数后逐行保存或提交，也可一键提交全部待提交评分，评分依据选填。{weighted && <strong>贡献分 = 交付分 × 20% + 服务分 × 10%，满分 30。</strong>}</p></div><div className="actions"><span className="tag">本月规则 V{bundle.rule.id}</span><button className="primary" disabled={busy || bundle.month.status !== 'open' || expected === submitted} onClick={submitAll}>一键提交评分</button></div></div>
       {bundle.month.status !== 'open' && <p className="notice" role="status">{bundle.month.status === 'paused' ? '此月份已临时关闭，请等待管理员恢复评分。' : '此月份已结月，评分仅供查看。'}已有评分和依据均已保留。</p>}
       {assigned.length ? <div className="scroll scoring-scroll" role="region" aria-label="我的供应商评分表，可左右滚动" tabIndex="0"><table className={`scoring-table${weighted ? ' weighted-score-table' : ''}`} style={{ minWidth: Math.max(800, (weighted ? 940 : 700) + bundle.rule.items.length * 88) }}>
         <thead><tr><th scope="col" className="supplier-cell">供应商名称</th>{bundle.rule.items.map(item => <th scope="col" key={item.id} title={item.standard}>{item.name}<small>{item.max} 分{weighted && <> · {item.group}内 {item.weight}%</>}</small></th>)}{weighted ? <><th scope="col" className="score-result-col">交付 D<small>满分 100</small></th><th scope="col" className="score-result-col">服务 S<small>满分 100</small></th><th scope="col" className="score-result-col">贡献分<small>满分 30</small></th></> : <th scope="col">合计</th>}<th scope="col">评分依据（选填）</th><th scope="col">已核实</th><th scope="col">状态</th><th scope="col" className="row-actions">操作</th></tr></thead>
-        <tbody>{assigned.map(a => <ScoreRow key={`${bundle.rule.id}/${a.supplier_id}`} assignment={a} saved={scores.get(a.supplier_id)} bundle={bundle} user={user} perform={perform} busy={busy} Modal={Modal} />)}</tbody>
+        <tbody>{assigned.map(a => <ScoreRow key={`${bundle.rule.id}/${a.supplier_id}`} ref={row => { if (row) rowRefs.current.set(a.supplier_id, row); else rowRefs.current.delete(a.supplier_id); }} assignment={a} saved={scores.get(a.supplier_id)} bundle={bundle} user={user} perform={perform} busy={busy} Modal={Modal} />)}</tbody>
       </table></div> : <div className="empty">本月履约表中尚未识别到您对应的供应商，请联系管理员核对。</div>}
-      <p className="muted scoring-hint">空白表示尚未评分，0 分是有效评分。“已核实”表示已核实当月业务和评分依据；确认无相关事件时可手动给满分，未知情况不按满分处理。评分标准见下方。</p>
-      {weighted && <p className="muted scoring-hint">交付、服务分别按组内权重计算；贡献分 = 交付分 × 20% + 服务分 × 10%，满分 30，不评综合等级。参考分档仅作指引；10 分制可保留一位小数。</p>}
+      <p className="muted scoring-hint">空白表示尚未评分，0 分是有效评分。“已核实”表示已核实当月业务和评分依据。评分标准见下方。</p>
     </section>
   </>;
 }
 
-function ScoreRow({ assignment: a, saved, bundle, user, perform, busy, Modal }) {
+function ScoreRow({ assignment: a, saved, bundle, user, perform, busy, Modal, ref }) {
   const draftBase = `supplier-rating:${user.id}:${bundle.month.month}:${a.supplier_id}`;
   const draftKey = `${draftBase}:rule:${bundle.rule.id}`;
   const [state, setState] = useState(() => {
@@ -57,6 +72,11 @@ function ScoreRow({ assignment: a, saved, bundle, user, perform, busy, Modal }) 
   }, [draft, dirty, draftKey, bundle.rule]);
   const edit = (key, value) => setState(current => ({ draft: { ...current.draft, [key]: value }, dirty: true }));
   const isSubmitted = saved?.status === 'submitted' || draft.status === 'submitted';
+  function acceptSaved(result) {
+    setState({ draft: scoreDraft(result), dirty: false });
+    try { sessionStorage.removeItem(draftKey); } catch {}
+  }
+  useImperativeHandle(ref, () => ({ draft, isSubmitted, acceptSaved }));
   const readonly = busy || bundle.month.status !== 'open' || isSubmitted || a.exempt;
   const items = bundle.rule.items, weighted = isWeightedRule(bundle.rule);
   const filled = items.filter(i => draft.scores[i.id] != null);
@@ -65,10 +85,7 @@ function ScoreRow({ assignment: a, saved, bundle, user, perform, busy, Modal }) 
   const status = a.exempt ? '不参评' : isSubmitted ? '已提交' : dirty ? '未保存' : saved ? '草稿' : '未评分';
   async function submit(status) {
     const result = await perform(() => api(`/months/${bundle.month.month}/scores/${a.supplier_id}`, { method: 'PUT', body: { ...draft, status, ruleId: bundle.rule.id } }), `${a.name}：${status === 'submitted' ? '评分已提交并计入汇总' : '草稿已保存'}`);
-    if (result) {
-      setState({ draft: scoreDraft(result), dirty: false });
-      try { sessionStorage.removeItem(draftKey); } catch {}
-    }
+    if (result) acceptSaved(result);
   }
   function discard() {
     if (!window.confirm(`丢弃“${a.name}”尚未保存的修改并加载云端评分？`)) return;
