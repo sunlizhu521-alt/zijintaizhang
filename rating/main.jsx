@@ -7,6 +7,7 @@ import FulfillmentImport from './FulfillmentImport.jsx';
 import Scoring from './Scoring.jsx';
 import RulesEditor from './RulesEditor.jsx';
 import Radar from './Radar.jsx';
+import { hasRating, ratingRows } from './dashboard-data.js';
 import './style.css';
 const Feedback = React.createContext({ error: '', busy: false });
 const scoreText = value => value == null ? '—' : Number(value).toFixed(1);
@@ -28,6 +29,10 @@ function App() {
     Promise.all([api('/bootstrap'), api(`/months/${month}`).catch(e => { if (e.status === 404) return null; throw e; }), allowed(user, 'dashboard') ? api(`/dashboard?year=${month.slice(0, 4)}`) : Promise.resolve(null)]).then(([b, m, d]) => { if (live) { setBootstrap(b); setBundle(m); setBoard(d); } }).catch(e => { if (live) setError(e.message); }); return () => { live = false; }; }, [user?.id, user?.mustChangePassword, month, revision]);
   async function perform(fn, message = '已保存') { setBusy(true); setError(''); setNotice(''); try { const result = await fn(); setRevision(n => n + 1); setNotice(message); return result || true; } catch (e) { setError(e.message); return false; } finally { setBusy(false); } }
   async function logout() { await perform(async () => { await api('/auth/logout', { method: 'POST', body: {} }); setUser(null); setCsrf(''); Object.keys(sessionStorage).filter(k => k.startsWith(`supplier-rating:${user.id}:`)).forEach(k => sessionStorage.removeItem(k)); setBootstrap(null); setBundle(null); setBoard(null); }, ''); }
+  const model = period === 'month' ? ratingModel(bundle?.rule || bootstrap?.rule) : modelFilter || ratingModel(bundle?.rule || bootstrap?.rule);
+  const scoredSuppliers = [...new Map(ratingRows(board, { month, period, model, grade: model === 'legacy' ? grade : '' }).filter(hasRating).map(row => [row.supplierId, row])).values()];
+  const selectedSupplier = scoredSuppliers.some(row => row.supplierId === supplierFilter) ? supplierFilter : '';
+  useEffect(() => { if (board && supplierFilter && !selectedSupplier) setSupplierFilter(''); }, [board, supplierFilter, selectedSupplier]);
   if (!ready) return <Empty>正在加载…</Empty>;
   if (!user) return <Auth onLogin={logged} error={error} />;
   if (user.mustChangePassword) return <div className="auth"><section className="auth-card"><Brand /><h1>设置自己的密码</h1><Password onSaved={logged} /><button onClick={logout}>退出登录</button></section></div>;
@@ -35,7 +40,6 @@ function App() {
   const pages = [...(allowed(user, 'rate') ? [['score', '月度打分', '✎']] : []), ...(allowed(user, 'dashboard') ? [['dashboard', '汇总看板', '▥']] : []), ...(systemPages.length ? [['system', '系统操作', '⚙']] : [])];
   const active = pages.some(p => p[0] === page) ? page : pages[0]?.[0];
   const activeSystem = systemPages.some(([id]) => id === systemPage) ? systemPage : systemPages[0]?.[0];
-  const model = period === 'month' ? ratingModel(bundle?.rule || bootstrap?.rule) : modelFilter || ratingModel(bundle?.rule || bootstrap?.rule);
   const guideRule = isWeightedRule(bundle?.rule) ? bundle.rule : isWeightedRule(bootstrap?.rule) ? bootstrap.rule : QCDS_RULE;
   return <Feedback.Provider value={{ error, busy }}><div className="shell"><aside><Brand /><p className="sidebar-note">采购履约 · 月度评价</p><nav aria-label="主导航">{pages.map(([id, label, icon]) => <button key={id} className={active === id ? 'active' : ''} onClick={() => navigate(id)}><span>{icon}</span>{label}</button>)}</nav><div className="account"><div className="avatar">{user.displayName.slice(0, 1)}</div><strong>{user.displayName}</strong><small>{user.isAdmin ? '管理员' : '评价人'}</small><div className="account-actions"><button onClick={() => setPassword(true)}>修改密码</button><button disabled={busy} onClick={logout}>退出登录</button></div></div></aside>
     <main><header className="top"><div><p className="eyebrow">SUPPLIER PERFORMANCE</p><h1>{pages.find(p => p[0] === active)?.[1] || '供应商评级'}</h1><p className="muted">以履约事实为依据，让每一次评价都有迹可循。</p></div><div className="top-controls">{active === 'score' && user.isAdmin && bootstrap && <button className="primary" onClick={() => navigate('rules')}>编辑标准与参考分档</button>}<label>评价月份<input type="month" value={month} max={ratingMonth()} onChange={e => { if (e.target.value) { setMonth(e.target.value); setSupplierFilter(''); setModelFilter(''); setGrade(''); } }} /></label></div></header>
@@ -73,13 +77,13 @@ function App() {
           <p className="qcds-note muted">新版贡献分 = 交付分 × 20% + 服务分 × 10%，满分 30；质量、成本仅作模型说明，暂不计算完整 QCDS 总分。具体项目以对应月份规则为准。</p>
         </section>
         <section className="panel filters">
-          <label>供应商名称<select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)}><option value="">全部供应商</option>{[...new Map((board?.monthly || []).map(s => [s.supplierId, s])).values()].map(s => <option key={s.supplierId} value={s.supplierId}>{s.name}</option>)}</select></label>
+          <label>供应商名称<select value={selectedSupplier} onChange={e => setSupplierFilter(e.target.value)}><option value="">全部供应商</option>{scoredSuppliers.map(s => <option key={s.supplierId} value={s.supplierId}>{s.name}</option>)}</select></label>
           <label>统计期间<select value={period} onChange={e => setPeriod(e.target.value)}><option value="month">当前月份</option>{[1, 2, 3, 4].map(q => <option key={q} value={`Q${q}`}>{q}季度</option>)}<option value="year">全年</option></select></label>
           {period !== 'month' && <label>评分口径<select value={model} onChange={e => { setModelFilter(e.target.value); setGrade(''); }}><option value="ds">交付 / 服务 · 贡献分30</option><option value="legacy">历史履约评分 · 总分100</option></select></label>}
           {model === 'legacy' && <label>等级<select value={grade} onChange={e => setGrade(e.target.value)}><option value="">全部等级</option>{['A', 'B', 'C', 'D'].map(g => <option key={g}>{g}</option>)}</select></label>}
-          {allowed(user, 'export') && (bundle || period !== 'month') && <button onClick={() => perform(() => download(period === 'month' ? `/months/${month}/export` : `/dashboard/export?${new URLSearchParams({ year: month.slice(0, 4), period, model, ...(supplierFilter ? { supplier: supplierFilter } : {}), ...(model === 'legacy' && grade ? { grade } : {}) })}`), '报告已下载')}>导出{period === 'month' ? '当月' : '筛选期间'}报告</button>}
+          {allowed(user, 'export') && (bundle || period !== 'month') && <button onClick={() => perform(() => download(period === 'month' ? `/months/${month}/export` : `/dashboard/export?${new URLSearchParams({ year: month.slice(0, 4), period, model, ...(selectedSupplier ? { supplier: selectedSupplier } : {}), ...(model === 'legacy' && grade ? { grade } : {}) })}`), '报告已下载')}>导出{period === 'month' ? '当月' : '筛选期间'}报告</button>}
         </section>
-        <Dashboard board={board} month={month} supplier={supplierFilter} period={period} grade={model === 'legacy' ? grade : ''} model={model} user={user} showDetails={async row => { const result = await perform(() => api(`/months/${row.month}`), ''); if (result) setDetails({ ...result, selected: row.supplierId }); }} />
+        <Dashboard board={board} month={month} supplier={selectedSupplier} period={period} grade={model === 'legacy' ? grade : ''} model={model} user={user} showDetails={async row => { const result = await perform(() => api(`/months/${row.month}`), ''); if (result) setDetails({ ...result, selected: row.supplierId }); }} />
       </>}
       {active === 'system' && <>
         <div className="panel system-tabs" role="group" aria-label="系统操作功能">{systemPages.map(([id, label]) => <button key={id} className={activeSystem === id ? 'active' : ''} aria-pressed={activeSystem === id} onClick={() => navigate(id)}>{label}</button>)}</div>
@@ -105,7 +109,7 @@ function Bars({ data, color = '#ff6975', max = 100 }) { return <div className="c
 function Dashboard({ board, month, supplier, period, grade, model, user, showDetails }) {
   if (!board) return <Empty>暂无可查看的汇总数据。</Empty>;
   const weighted = model === 'ds';
-  const rows = (period === 'month' ? board.monthly.filter(s => s.month === month) : board.periods.filter(s => s.period === period)).filter(s => (s.model || 'legacy') === model && (!supplier || s.supplierId === supplier) && (!grade || s.grade === grade));
+  const rows = ratingRows(board, { month, period, model, grade }).filter(row => !supplier || row.supplierId === supplier);
   const focus = supplier || rows[0]?.supplierId;
   const focusRow = rows.find(s => s.supplierId === focus);
   const dimensions = weighted ? ['交付', '服务'] : [...new Set(rows.flatMap(s => Object.keys(s.groups)))];
@@ -119,7 +123,7 @@ function Dashboard({ board, month, supplier, period, grade, model, user, showDet
       <section className="panel"><h2>{weighted ? '每季度贡献分（满分30）' : '每季度评估等级'}</h2><p className="muted">{focusRow?.name || '请选择供应商'} · {month.slice(0, 4)}年 · 已结月月份等权平均</p><Bars data={quarterly} max={weighted ? 30 : 100} /></section>
       <section className="panel"><h2>{weighted ? '交付与服务（各100分）' : '评估项目分数'}</h2><p className="muted">{focusRow?.name || '请选择供应商'} · {periodLabel}</p><Bars color="#ffb14b" max={weighted ? 100 : Math.max(50, ...Object.values(focusRow?.groups || {}).filter(v => v != null))} data={Object.entries(focusRow?.groups || {}).map(([label, value]) => ({ label, value }))} />{focusRow?.mixedRules && <small>跨规则版本：仅汇总可比项目，缺项留空；同口径总分按月等权。</small>}</section>
     </div>
-    {weighted && <Radar row={supplier ? focusRow : null} supplierSelected={Boolean(supplier)} periodLabel={periodLabel} />}
+    {weighted && <Radar rows={rows.filter(hasRating)} periodLabel={periodLabel} />}
     <section className="panel"><div className="section-heading"><h2>供应商评价汇总</h2><small>{weighted ? '个人先封顶，再取平均 · 贡献分满分30 · 暂不评综合等级' : '人工评价分 · 未评不计零 · A≥90 / B≥80 / C≥70 / D＜70'}</small></div>
       {!rows.length ? <Empty>当前筛选下暂无结果。跨期汇总只显示有权查看的完整数据范围。</Empty> : <div className="scroll"><table><thead><tr><th>供应商名称</th><th>评价期间</th>{dimensions.map(g => <th key={g}>{g}{weighted ? ' / 100' : ''}</th>)}<th>{weighted ? '贡献分 / 30' : '总分'}</th>{!weighted && <th>级别</th>}<th>{period === 'month' ? '已评 / 应评' : '有效月份'}</th><th>说明</th>{user.isAdmin && period === 'month' && <th>个人评分</th>}</tr></thead><tbody>{rows.map(s => <tr key={`${s.supplierId}/${s.model || 'legacy'}`}><td>{s.name}</td><td>{s.month || `${month.slice(0, 4)} ${s.period}`}</td>{dimensions.map(g => <td key={g}>{scoreText(s.groups[g])}</td>)}<td className="total">{scoreText(s.total)}</td>{!weighted && <td><span className={`grade grade-${s.grade}`}>{s.grade}</span></td>}<td>{period === 'month' ? `${s.count} / ${s.expected}` : s.months.join('、')}</td><td>{s.exempt ? `不参评：${s.reason}` : period === 'month' ? `${RATING_MONTH_LABELS[s.status]}${s.count < s.expected ? ' · 部分评分' : ''}${s.capCount ? ` · ${s.capCount}份评价触发交付封顶` : ''}` : `${s.partial ? '阶段结果 / 含缺评' : '完整期间'}${s.mixedRules ? ' · 跨规则版本' : ''}`}</td>{user.isAdmin && period === 'month' && <td><button onClick={() => showDetails(s)}>查看</button></td>}</tr>)}</tbody></table></div>}
     </section>

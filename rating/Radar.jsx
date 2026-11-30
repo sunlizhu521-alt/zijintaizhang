@@ -2,17 +2,24 @@ import React from 'react';
 
 const scoreText = value => value == null ? '未评分' : Number(value).toFixed(1);
 
-export default function Radar({ row, supplierSelected, periodLabel }) {
-  const items = Object.entries(row?.itemNames || {}).map(([id, name]) => ({ id, name, value: row.normalizedItemScores?.[id] == null ? null : row.normalizedItemScores[id] / 10 }));
+export default function Radar({ rows, periodLabel }) {
+  return <section className="panel radar-panel" aria-labelledby="radar-title">
+    <div className="section-heading"><div><h2 id="radar-title">评分内容雷达图</h2><p className="muted">{periodLabel} · {rows.length} 家已有评分供应商</p></div><span className="tag">各项统一折算为10分制</span></div>
+    {!rows.length ? <div className="empty">当前期间暂无已提交评分；跨期仅纳入已结月月份。</div> : <div className="radar-list">{rows.map(row => <SupplierRadar key={`${row.supplierId}/${row.model || 'legacy'}`} row={row} />)}</div>}
+  </section>;
+}
+
+function SupplierRadar({ row }) {
+  const items = Object.entries(row?.itemNames || {}).map(([id, name]) => ({ id, name, value: Number.isFinite(row.normalizedItemScores?.[id]) ? row.normalizedItemScores[id] / 10 : null }));
   const available = items.filter(item => item.value != null);
   const point = (index, value, radius = 122) => {
     const angle = -Math.PI / 2 + index * Math.PI * 2 / items.length;
     return [260 + Math.cos(angle) * radius * value / 10, 190 + Math.sin(angle) * radius * value / 10];
   };
   const polygon = value => items.map((_, i) => point(i, value).join(',')).join(' ');
-  return <section className="panel radar-panel" aria-labelledby="radar-title">
-    <div className="section-heading"><div><h2 id="radar-title">评分内容雷达图</h2><p className="muted">{row ? `${row.name} · ${periodLabel}` : supplierSelected ? `${periodLabel} · 暂无已提交评分` : '选择具体供应商，查看各项表现'}</p></div><span className="tag">各项统一折算为10分制</span></div>
-    {!row ? <div className="empty">{supplierSelected ? '所选供应商在当前期间暂无符合统计条件的评分；跨期仅纳入已结月月份。' : '请在上方选择一家供应商。'}</div> : !available.length ? <div className="empty">该供应商在当前期间尚无已提交评分，未评分不按 0 分展示。</div> : <div className="radar-content">
+  return <article className="radar-card" data-supplier-id={row.supplierId}>
+    <h3>{row.name}</h3>
+    {!available.length ? <div className="empty">当前期间没有可对比的共同评分项目，未评分不按 0 分展示。</div> : <div className="radar-content">
       {items.length >= 3 && <svg viewBox="0 0 520 400" role="img" aria-label={`${row.name}评分雷达：${items.map(item => `${item.name}${scoreText(item.value)}`).join('；')}`}>
         <title>{`${row.name} · 评分内容雷达图`}</title>
         {[2.5, 5, 7.5, 10].map(value => <g key={value}><polygon points={polygon(value)} className="radar-grid" /><text x="267" y={190 - 122 * value / 10 + 4} className="radar-tick">{value}</text></g>)}
@@ -31,5 +38,5 @@ export default function Radar({ row, supplierSelected, periodLabel }) {
         {row.months && <p className="muted">纳入月份：{row.months.join('、')}；按月等权平均。</p>}
       </div>
     </div>}
-  </section>;
+  </article>;
 }
