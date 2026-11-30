@@ -94,7 +94,7 @@ function App() {
     </>}
     <footer>供应商评级 · 人工履约评价 · 日期按北京时间</footer></main>
     {password && <Modal title="修改密码" onClose={() => setPassword(false)}><Password onSaved={data => { logged(data); setPassword(false); }} /></Modal>}
-    {details && <Modal title="个人评分明细" onClose={() => setDetails(null)}><ScoreDetails details={details} /></Modal>}
+    {details && <Modal title="个人评分明细" onClose={() => setDetails(null)}><ScoreDetails details={details} canReject={user.isAdmin} perform={perform} busy={busy} onRejected={score => setDetails(current => ({ ...current, scores: current.scores.map(s => s.supplier_id === score.supplier_id && s.user_id === score.user_id ? score : s) }))} /></Modal>}
   </div></Feedback.Provider>;
 }
 function Brand() { return <div className="brand"><span className="brand-icon">S</span><div>供应商评级<small>SUPPLIER RATING</small></div></div>; }
@@ -125,11 +125,17 @@ function Dashboard({ board, month, supplier, period, grade, model, user, showDet
     </section>
   </>;
 }
-function ScoreDetails({ details }) {
+function ScoreDetails({ details, canReject, perform, busy, onRejected }) {
   const weighted = isWeightedRule(details.rule);
-  return <div className="scroll"><table><thead><tr><th>评价人</th><th>状态</th>{details.rule.items.map(i => <th key={i.id}>{i.name}</th>)}{weighted && <><th>交付 / 100</th><th>服务 / 100</th></>}<th>{weighted ? '贡献分 / 30' : '总分'}</th>{weighted && <th>封顶说明</th>}</tr></thead><tbody>{details.scores.filter(s => s.supplier_id === details.selected).map(s => {
+  async function reject(score) {
+    const name = details.assignments.find(a => a.supplier_id === score.supplier_id)?.name || '';
+    if (!window.confirm(`驳回“${name}”的 ${score.raterName} 评分？驳回后暂不计入汇总，原分数和依据保留供重新评分。`)) return;
+    const result = await perform(() => api(`/months/${score.month}/scores/${score.supplier_id}/raters/${score.user_id}/reject`, { method: 'POST', body: { revision: score.revision, ruleId: details.rule.id } }), `${name}：已驳回 ${score.raterName} 的评分，等待重新提交`);
+    if (result) onRejected(result);
+  }
+  return <div className="scroll"><table><thead><tr><th>评价人</th><th>状态</th>{details.rule.items.map(i => <th key={i.id}>{i.name}</th>)}{weighted && <><th>交付 / 100</th><th>服务 / 100</th></>}<th>{weighted ? '贡献分 / 30' : '总分'}</th>{weighted && <th>封顶说明</th>}{canReject && <th>操作</th>}</tr></thead><tbody>{details.scores.filter(s => s.supplier_id === details.selected).map(s => {
     const result = calculateRating(details.rule, s.scores), submitted = s.status === 'submitted';
-    return <tr key={s.user_id}><td>{s.raterName}</td><td>{submitted ? '已提交' : '草稿 · 未计入汇总'}</td>{details.rule.items.map(i => <td key={i.id}><strong>{s.scores[i.id] ?? '—'}</strong><small>{s.notes[i.id] || '—'}</small></td>)}{weighted && <><td>{scoreText(submitted ? result.groups['交付'] : null)}</td><td>{scoreText(submitted ? result.groups['服务'] : null)}</td></>}<td>{scoreText(submitted ? result.total : null)}</td>{weighted && <td>{submitted && result.capApplied ? '急单低分，交付最高70' : '—'}</td>}</tr>;
+    return <tr key={s.user_id}><td>{s.raterName}</td><td>{submitted ? '已提交' : s.status === 'rejected' ? '已驳回 · 待重评' : '草稿 · 未计入汇总'}</td>{details.rule.items.map(i => <td key={i.id}><strong>{s.scores[i.id] ?? '—'}</strong><small>{s.notes[i.id] || '—'}</small></td>)}{weighted && <><td>{scoreText(submitted ? result.groups['交付'] : null)}</td><td>{scoreText(submitted ? result.groups['服务'] : null)}</td></>}<td>{scoreText(submitted ? result.total : null)}</td>{weighted && <td>{submitted && result.capApplied ? '急单低分，交付最高70' : '—'}</td>}{canReject && <td>{submitted ? <button disabled={busy || details.month.status !== 'open'} title={details.month.status !== 'open' ? '请先恢复或重开此月份' : ''} onClick={() => reject(s)}>驳回重评</button> : '—'}</td>}</tr>;
   })}</tbody></table></div>;
 }
 function Records({ bundle, user, perform, busy }) {

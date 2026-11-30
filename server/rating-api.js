@@ -93,7 +93,6 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
       evidence[item.id] = textValue(notes[item.id] || '', `${item.name}依据`, 2000, false);
       if (body.status === 'submitted' && values[item.id] === null) throw fail(`${item.name}未填写`);
     }
-    if (body.status === 'submitted' && verified !== true) throw fail('请确认已核实当月业务和评分依据');
     const data = { scores: values, notes: evidence, verified: verified === true, raterName: user.displayName };
     db.prepare('INSERT INTO rating_scores(month,supplier_id,user_id,status,data_json,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(month,supplier_id,user_id) DO UPDATE SET status=excluded.status,data_json=excluded.data_json,updated_at=excluded.updated_at,revision=revision+1').run(month, supplierId, user.id, body.status, JSON.stringify(data), now());
     history(db, user, body.status === 'submitted' ? '提交评分' : '保存草稿', month, supplierId, { before, after: data });
@@ -122,6 +121,17 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
     db.prepare("UPDATE rating_scores SET status='draft',revision=revision+1,updated_at=? WHERE month=? AND supplier_id=? AND user_id=?").run(now(), month, supplier, req.user.id);
     history(db, req.user, '撤回评分', month, supplier, row);
     return { ok: true };
+  })));
+  api.post('/months/:month/scores/:supplier/raters/:rater/reject', auth.requireAdmin, (req, res) => res.json(transaction(db, () => {
+    const { month, supplier, rater } = req.params;
+    assignment(db, month, supplier, req.user, true);
+    checkRule(monthRow(db, month), req.body.ruleId);
+    const before = decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplier, rater));
+    if (!before || before.status !== 'submitted') throw fail('只能驳回已提交的评分', 409);
+    checkRevision(before, req.body.revision);
+    db.prepare("UPDATE rating_scores SET status='rejected',revision=revision+1,updated_at=? WHERE month=? AND supplier_id=? AND user_id=?").run(now(), month, supplier, rater);
+    history(db, req.user, '驳回评分', month, supplier, before);
+    return decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplier, rater));
   })));
   api.post('/months/:month/pause', auth.requireAdmin, (req, res) => res.json(transaction(db, () => {
     const m = monthRow(db, req.params.month); checkRevision(m, req.body.revision);

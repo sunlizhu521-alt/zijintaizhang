@@ -58,21 +58,20 @@ async function fixture(t) {
   const submit = (month, supplierId, session, factor = 1, revision = 0) => call(`/months/${month}/scores/${supplierId}`, { revision, status: 'submitted', scores: scores(factor), notes: Object.fromEntries(RATING_ITEMS.map(i => [i.id, '合成订单依据'])), verified: true }, 'PUT', session);
   return { db, ratingDb, origin, request, login, call, admin, user, supplier, assign, scores, submit };
 }
-test('10分制支持低分零分空依据，仍校验分数和核实状态，保留填写的依据', async t => {
+test('10分制无需核实勾选即可提交，仍校验分数并保留填写的依据', async t => {
   const f = await fixture(t), a = await f.user('ten-point'), id = await f.supplier();
   await f.call('/rules', { ...TEN_POINT_RULE, baseId: (await f.call('/bootstrap')).rule.id });
   await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id]);
   const path = `/months/2026-11/scores/${id}`;
-  const body = { revision: 0, status: 'submitted', scores: Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, 0])), notes: {}, verified: true };
+  const body = { revision: 0, status: 'submitted', scores: Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, 0])), notes: {} };
   for (const value of [null, -1, 10.1, 8.55, '8.5']) await f.call(path, { ...body, scores: { ...body.scores, urgent: value } }, 'PUT', a, 400);
-  await f.call(path, { ...body, verified: false }, 'PUT', a, 400);
   await f.call(path, { ...body, notes: [] }, 'PUT', a, 400);
   await f.call(path, { ...body, notes: { urgent: '字'.repeat(2001) } }, 'PUT', a, 400);
   await f.call(path, body, 'PUT', a);
   let view = await f.call('/months/2026-11', null, 'GET', a);
   assert.equal(view.summaries[0].total, 0); assert.equal(view.scores[0].notes.urgent, '');
   await f.call(path + '/withdraw', { revision: 1 }, 'POST', a);
-  const edited = { ...body, revision: 2, status: 'draft', scores: { ...body.scores, urgent: 8.5 }, notes: { urgent: '合成：急单按约处理' } };
+  const edited = { ...body, verified: false, revision: 2, status: 'draft', scores: { ...body.scores, urgent: 8.5 }, notes: { urgent: '合成：急单按约处理' } };
   await f.call(path, edited, 'PUT', a);
   await f.call(path, { ...edited, revision: 3, status: 'submitted' }, 'PUT', a);
   view = await f.call('/months/2026-11', null, 'GET', a);
@@ -91,8 +90,10 @@ test('一键提交支持未保存分数和空依据，整批校验失败不保�
   for (const name of ['batch-a', 'batch-b', 'batch-c', 'batch-d', 'batch-e', 'batch-other']) ids.push(await f.supplier(name));
   for (const id of ids.slice(0, 5)) await f.assign('2026-11', id, [a.user.id]);
   await f.assign('2026-11', ids[5], [b.user.id]);
-  const entries = ids.slice(0, 5).map(supplierId => ({ supplierId, revision: 0, scores: Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, 8.5])), notes: {}, verified: true }));
+  const entries = ids.slice(0, 5).map(supplierId => ({ supplierId, revision: 0, scores: Object.fromEntries(TEN_POINT_RULE.items.map(i => [i.id, 8.5])), notes: {} }));
   entries[0].scores.urgent = 0;
+  entries[0].verified = false;
+  entries[1].verified = true;
   const path = '/months/2026-11/scores/submit';
   const before = await f.call('/months/2026-11'), history = await f.call('/history?month=2026-11');
   const reject = async (body, status = 400) => {
@@ -101,7 +102,6 @@ test('一键提交支持未保存分数和空依据，整批校验失败不保�
     assert.deepEqual(await f.call('/history?month=2026-11'), history);
   };
   for (const value of [null, -1, 10.1, 8.55, '8.5']) await reject({ entries: [entries[0], { ...entries[1], scores: { ...entries[1].scores, urgent: value } }] });
-  await reject({ entries: [entries[0], { ...entries[1], verified: false }] });
   await reject({ entries: [entries[0], { ...entries[1], revision: 9 }] }, 409);
   await reject({ entries: [entries[0], { ...entries[1], supplierId: ids[5] }] }, 403);
   await reject({ entries: [entries[0], entries[0]] });
@@ -139,6 +139,56 @@ test('一键提交遵守暂停、结月、不参评和评分权限限制', async
   await f.call(path + '/scores/submit', body, 'POST', a, 409);
   assert.equal(f.ratingDb.prepare('SELECT count(*) n FROM rating_scores').get().n, 0);
 });
+test('管理员驳回指定评价人的评分，保留内容和审计记录，支持直接及一键重提', async t => {
+  const f = await fixture(t), a = await f.user('reject-a'), b = await f.user('reject-b'), id = await f.supplier();
+  await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id, b.user.id]);
+  await f.submit('2026-11', id, a, 0.5); await f.submit('2026-11', id, b);
+  const scorePath = `/months/2026-11/scores/${id}`, path = `${scorePath}/raters/${a.user.id}/reject`;
+  const before = await f.call('/months/2026-11'), original = before.scores.find(s => s.user_id === a.user.id);
+  const rejectBody = { revision: original.revision, ruleId: before.rule.id };
+  await f.call(path, rejectBody, 'POST', a, 403);
+  await f.call(path, { ...rejectBody, revision: 0 }, 'POST', f.admin, 409);
+  await f.call(path, { ...rejectBody, ruleId: 0 }, 'POST', f.admin, 409);
+  await f.call(`${scorePath}/raters/missing/reject`, rejectBody, 'POST', f.admin, 409);
+  assert.deepEqual(await f.call('/months/2026-11'), before);
+  const rejected = await f.call(path, rejectBody);
+  assert.equal(rejected.status, 'rejected'); assert.equal(rejected.revision, original.revision + 1);
+  assert.deepEqual(rejected.scores, original.scores); assert.deepEqual(rejected.notes, original.notes);
+  const view = await f.call('/months/2026-11');
+  assert.equal(view.summaries[0].count, 1); assert.equal(view.summaries[0].total, 100);
+  assert.deepEqual(view.scores.find(s => s.user_id === b.user.id), before.scores.find(s => s.user_id === b.user.id));
+  assert.equal((await f.call('/months/2026-11', null, 'GET', a)).scores[0].status, 'rejected');
+  const log = f.ratingDb.prepare("SELECT * FROM rating_history WHERE action='驳回评分'").get();
+  assert.equal(log.user_id, f.admin.user.id); assert.deepEqual(JSON.parse(log.data_json), original);
+  const book = new ExcelJS.Workbook(); await book.xlsx.load(Buffer.from((await f.request(base + '/months/2026-11/export', { session: a })).data));
+  assert.equal(valueAt(book.getWorksheet('个人评分'), '状态'), '已驳回 · 待重评');
+  assert.equal(valueAt(book.getWorksheet('个人评分'), '总分'), '');
+  await f.call(path, { ...rejectBody, revision: rejected.revision }, 'POST', f.admin, 409);
+  const body = { revision: rejected.revision, status: 'submitted', scores: f.scores(0), notes: {} };
+  await f.call(scorePath, { ...body, revision: original.revision }, 'PUT', a, 409);
+  await f.call(scorePath, { ...body, scores: {} }, 'PUT', a, 400);
+  const resubmitted = await f.call(scorePath, body, 'PUT', a);
+  assert.equal(resubmitted.status, 'submitted'); assert.equal((await f.call('/months/2026-11')).summaries[0].total, 50);
+  const again = await f.call(path, { ...rejectBody, revision: resubmitted.revision });
+  const batch = await f.call('/months/2026-11/scores/submit', { entries: [{ ...body, supplierId: id, revision: again.revision, verified: false }] }, 'POST', a);
+  assert.equal(batch.scores[0].status, 'submitted'); assert.equal((await f.call('/months/2026-11')).summaries[0].count, 2);
+});
+test('暂停或已结月不允许驳回，重开后驳回不改变历史快照', async t => {
+  const f = await fixture(t), a = await f.user('reject-closed'), id = await f.supplier();
+  await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id]);
+  await f.submit('2026-11', id, a);
+  const path = `/months/2026-11/scores/${id}/raters/${a.user.id}/reject`;
+  await f.call('/months/2026-11/pause', { revision: 1 });
+  await f.call(path, { revision: 1 }, 'POST', f.admin, 409);
+  await f.call('/months/2026-11/resume', { revision: 2 });
+  await f.call('/months/2026-11/close', { revision: 3 });
+  const snapshot = f.ratingDb.prepare('SELECT * FROM rating_snapshots').all();
+  await f.call(path, { revision: 1 }, 'POST', f.admin, 409);
+  await f.call('/months/2026-11/reopen', { revision: 4, reason: '合成测试：需要重评' });
+  await f.call(path, { revision: 1 });
+  assert.deepEqual(f.ratingDb.prepare('SELECT * FROM rating_snapshots').all(), snapshot);
+  assert.equal((await f.call('/months/2026-11')).summaries[0].count, 0);
+});
 test('D/S个人先封顶再平均，缺失规则令牌拒绝写入，新旧模型跨期分开', async t => {
   const f = await fixture(t), a = await f.user('ds-a'), b = await f.user('ds-b'), supplierId = await f.supplier();
   await f.call('/months', { month: '2026-10' }); await f.assign('2026-10', supplierId, [a.user.id]);
@@ -150,7 +200,6 @@ test('D/S个人先封顶再平均，缺失规则令牌拒绝写入，新旧模�
   const body = { revision: 0, status: 'submitted', scores: { ...full, urgent: 40 }, notes: {}, verified: true };
   assert.equal((await f.request(base + path, { session: a, method: 'PUT', body })).status, 409);
   await f.call(path, { ...body, ruleId: previous.id }, 'PUT', a, 409);
-  await f.call(path, { ...body, verified: false }, 'PUT', a, 400);
   await f.call(path, { ...body, scores: { ...full, urgent: 59 } }, 'PUT', a);
   assert.equal((await f.call('/months/2026-11', null, 'GET', a)).scores[0].notes.urgent, '');
   await f.call(path + '/withdraw', { revision: 1 }, 'POST', a);
@@ -230,10 +279,9 @@ test('评分验证、缺评、零分、个人明细权限、结月重开和历�
   await f.call('/months', { month: '2026-10' }); await f.assign('2026-10', id, [a.user.id, b.user.id]);
   const path = `/months/2026-10/scores/${id}`;
   await f.call(path, { revision: 0, scores: {}, notes: {}, verified: true, status: 'submitted' }, 'PUT', a, 400);
-  await f.call(path, { revision: 0, scores: f.scores(0), notes: {}, verified: false, status: 'submitted' }, 'PUT', a, 400);
   await f.call(path, { revision: 0, scores: { ...f.scores(1), ontime: 41 }, notes: {}, verified: true, status: 'draft' }, 'PUT', a, 400);
   await f.call(path, { revision: 0, scores: f.scores(1), notes: {}, verified: true, status: 'submitted' }, 'PUT', outsider, 403);
-  await f.call(path, { revision: 0, scores: f.scores(0), notes: {}, verified: true, status: 'submitted' }, 'PUT', a);
+  await f.call(path, { revision: 0, scores: f.scores(0), notes: {}, verified: false, status: 'submitted' }, 'PUT', a);
   let view = await f.call('/months/2026-10'); assert.equal(view.summaries[0].total, 0); assert.equal(view.summaries[0].count, 1); assert.equal(view.summaries[0].expected, 2);
   await f.call('/months/2026-10/close', { revision: 1 }, 'POST', f.admin, 400);
   await f.submit('2026-10', id, b);
