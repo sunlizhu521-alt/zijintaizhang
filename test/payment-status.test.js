@@ -129,6 +129,34 @@ test('明确付款时间直接代表已付，实际日期优先于核实日期�
   }
 });
 
+test('明确付款时间兼容日期后紧接支付，保留分期金额及原计划月份', () => {
+  const note = '批次（付款节奏跟进）：共3批，第2批\n申请日期（付款节奏跟进）：2026年11月19日（批次归属待核对）\nOA备注时间（付款节奏跟进）：未记录\n付款时间（付款节奏跟进）：2026年11月26日支付';
+  assert.equal(commentPaymentState(note), 'paid');
+  assert.deepEqual(commentPaymentDates(`${note}\n11月28日核实-已支付`), ['2026-11-26']);
+  assert.deepEqual(commentPaymentDates('付款时间：11月26日支付'), ['11月26日']);
+  assert.deepEqual(commentPaymentDates('付款时间：2027年1月2日支付。'), ['2027-01-02']);
+  for (const category of ['negotiated', 'negotiated_normal']) {
+    for (const amount of [0, 10000, -10000]) {
+      const result = classify(category, [plan('2026-12', amount)], { installments: [item(amount, note, '2026-12')] });
+      assert.deepEqual([result.plans[0].paidCents, result.plans[0].unpaidCents], [amount, 0]);
+      assert.equal(result.plans[0].month, '2026-12');
+      assert.deepEqual(result.plans[0].paymentDates, ['2026-11-26']);
+      assert.equal(result.issues.length, 0);
+    }
+    const mixed = classify(category, [plan()], { installments: [item(4000, note), item(6000, '')] });
+    assert.deepEqual([mixed.plans[0].paidCents, mixed.plans[0].unpaidCents], [4000, 6000]);
+  }
+  for (const text of ['付款时间：2026年2月30日支付', '付款时间：2026年11月26日支付50元',
+    '付款时间：2026年11月26日支付中', '付款时间：2026年11月26日支付部分',
+    '付款时间：2026年11月26日支付失败', `${note}\n未付款`, `${note}\n已撤销`]) {
+    assert.equal(commentPaymentState(text), 'uncertain', text);
+  }
+  for (const text of ['申请日期：2026年11月26日支付', '预计付款时间：2026年11月26日支付', '11月26日支付', '', null]) {
+    assert.equal(commentPaymentState(text), 'none', text);
+    assert.deepEqual(commentPaymentDates(text), [], text);
+  }
+});
+
 test('付款时间须为有效日期，申请/提交时间及预计日期不误判，矛盾仍待核对', () => {
   for (const note of ['申请日期（付款节奏跟进）：2026年11月2日', '提交时间：2026年11月2日',
     '预计付款时间：2026年11月2日', '计划付款时间：2026年11月2日']) {

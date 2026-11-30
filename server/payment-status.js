@@ -3,7 +3,7 @@ export function commentPaymentDates(comment) {
   const paymentText = String(comment ?? '').normalize('NFKC').replace(/(?:申请|提交)(?:日期|时间)[^，,;；\n\r。]*/g, '');
   // 明确的付款时间优先于“核实-已付”中的核实日期。
   for (const pattern of [
-    /(?:^|[,，])\s*付款时间\s*(?:\(付款节奏跟进\))?\s*:\s*(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?=$|[\s,，!！\\])/g,
+    /(?:^|[,，])\s*付款时间\s*(?:\(付款节奏跟进\))?\s*:\s*(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日(?:支付)?(?=$|[\s,，!！\\])/g,
     /(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日\s*(?:核实|确认|实际)?\s*[-—－:：,，]?\s*(?:已支付|已付款|已付)(?=$|[\s，,！!])/g,
   ]) {
     for (const line of paymentText.split(/[\n\r;；。]/)) for (const match of line.matchAll(pattern)) {

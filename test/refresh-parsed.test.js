@@ -49,6 +49,39 @@ function seedVersion(db, id, slotId, content, selectedSheets, current = true, pa
     .run(id, '2026-11-01T00:00:00.000Z', '合成上传人', slotId);
 }
 
+test('第10版日期紧接支付的批注重算当前及历史缓存，恢复后金额确定且原文件不变', async t => {
+  const db = database(t);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await scheduleBuffer({ progress: true }));
+  const sheet = book.getWorksheet('谈判付款');
+  sheet.getCell('J1').value = '2026年11月16日';
+  sheet.getCell('J2').value = 100;
+  sheet.getCell('J2').note = '申请日期（付款节奏跟进）：2026年11月19日（批次归属待核对）\n付款时间（付款节奏跟进）：2026年11月26日支付';
+  const content = Buffer.from(await book.xlsx.writeBuffer());
+  for (const [id, current] of [['paid-history', false], ['paid-current', true]]) {
+    seedVersion(db, id, 'schedule', content, ['谈判付款', '正常付款', '付款进度整理'], current, 10);
+  }
+  const originals = db.prepare('SELECT * FROM file_versions ORDER BY id').all();
+  assert.equal(await refreshParsedVersions(db), 2);
+  assert.deepEqual(db.prepare('SELECT * FROM file_versions ORDER BY id').all(), originals);
+  const check = records => {
+    const data = buildDashboard(records.filter(record => record.category === 'negotiated'), [], [], { from: '2026-11', to: '2026-11' });
+    assert.equal(data.summary.planCents, 10000);
+    assert.equal(data.summary.paidCents, 10000);
+    assert.equal(data.summary.remainingCents, 0);
+    assert.equal(data.summary.appliedUnpaidCents, 0);
+    assert.equal(data.summary.uncertainCount, 0);
+    assert.deepEqual(data.records[0].plans[0].paymentDates, ['2026-11-26']);
+    assert.ok(!data.reviewIssues.some(issue => issue.code === 'PAYMENT_STATUS_UNCERTAIN'));
+  };
+  check(activeData(db).records);
+  check(versionDetails(db, 'schedule', 'paid-history').records);
+  const revision = listSlots(db).find(slot => slot.id === 'schedule').revision;
+  restoreVersion(db, 'schedule', 'paid-history', revision, { actor: '合成验收用户' });
+  check(activeData(db).records);
+  assert.equal(await refreshParsedVersions(db), 0);
+});
+
 test('第9版未记录付款批注重算当前及历史缓存，申请未付恢复为确定金额且原文件不变', async t => {
   const db = database(t);
   const book = new ExcelJS.Workbook();
