@@ -26,7 +26,7 @@ export function BudgetRows({ rows, options, onOptions, busy, filters, onFilters,
     <p className="scope-note">金额单位：元。已合并只计一次；待核对暂不额外计入。</p>
     <div className="table-wrap"><table aria-label="月度预算合并明细"><thead><tr><th>月份</th><th>供应商</th><th>付款主体</th><th>摘要</th><th>预算金额（元）</th><th>结果 / 处理</th><th>预算位置</th><th>现有记录</th>{options && <th>合并选择</th>}{onDecide && <th>确认处理</th>}</tr></thead><tbody>
       {filtered.slice(current * 20, (current + 1) * 20).map(row => <tr key={row.key}>
-        <td className="nowrap">{monthText(row.month)}</td><td>{row.supplier}</td><td>{row.payer || '—'}</td><td>{row.summary || '—'}</td><td className="numeric">{amount(row.amountCents)}{row.forecastAllocation && <p className="scope-note">已拆出 {amount(row.forecastAllocation.allocatedCents)}<br />本行计入 {amount(row.forecastAllocation.remainingCents)}</p>}</td>
+        <td className="nowrap">{monthText(row.month)}</td><td>{row.supplier}</td><td>{row.payer || '—'}</td><td>{row.summary || '—'}</td><td className="numeric">{amount(row.amountCents)}</td>
         <td><strong>{labels[row.status]}</strong><p>{row.message}</p>{row.coversForecast && <small>已包含本月三类预估</small>}{row.manualDecision && <p className="budget-decision-note">{decisionLabels[row.manualDecision.mode]}{row.decisionStale ? ' · 需要重新确认' : ''}<br />{row.manualDecision.actor || '—'} · {decisionDate(row.manualDecision.updatedAt)}</p>}</td>
         <td>{row.filename && <p>{row.filename}</p>}{row.sourceSheet} · 第 {row.sourceRow} 行</td><td>{row.matches.length ? row.matches.map((match, index) => <p key={index}>{match.location}<br />{monthText(match.month)} · {match.payer} · {amount(match.amountCents)} 元</p>) : '—'}</td>
         {options && <td>{(row.canCorrectPayer || options.payerCorrections.includes(row.key)) && <label className="check-row"><input type="checkbox" disabled={busy} checked={options.payerCorrections.includes(row.key)} onChange={event => toggle('payerCorrections', row.key, event.target.checked)} />确认同笔，采用预算主体</label>}
@@ -39,7 +39,7 @@ export function BudgetRows({ rows, options, onOptions, busy, filters, onFilters,
   </>;
 }
 export function BudgetPreview({ preview, options, onOptions, busy, onRefresh }) {
-  return <section className="page-stack"><Notice>同月预算更新，其他月份保留。综合预算内已匹配的预算明细按供应商单独显示，并扣减综合预算，总额不变。</Notice>
+  return <section className="page-stack"><Notice>同月预算更新，其他月份保留。月度预算补充保留原表金额，不自动拆分或扣减。</Notice>
     <BudgetRows rows={preview.budget || []} options={options} onOptions={onOptions} busy={busy} />
     <button disabled={busy} onClick={onRefresh}>按当前选择重新核对</button><Suppressed rows={preview.suppressed || []} />
   </section>;
