@@ -6,6 +6,7 @@ import { mergeMonthlyBudgets, validateBudgetOptions, budgetFingerprint, budgetTa
 import { activeData, budgetMonthVersions } from '../server/storage.js';
 import { buildDashboard } from '../server/dashboard.js';
 import { refreshParsedVersions } from '../server/refresh-parsed.js';
+import { resolveProgressPayments } from '../server/payment-progress.js';
 import { appFixture, syntheticSchedule, syntheticForecast } from './helpers.js';
 
 const headers = ['预估付款月份', '分类', '跟单员', '供应商名称', '付款主体', '对公付款0A流程号', '摘要', '申请付款金额', '付款时间', '备注'];
@@ -112,6 +113,122 @@ test('confirmed missing-payer correction is bounded by unique supplier, month an
   assert.deepEqual(result.records.filter(r => forecasts.some(f => f.key === r.key)).map(r => r.plans.map(p => p.month)), [['2027-01'], ['2027-01'], ['2027-01']]);
   assert.equal(result.records[0].plans[0].month, '2026-12'); assert.equal(forecasts[0].plans.length, 2);
   assert.throws(() => validateBudgetOptions({ forecastCoverage: ['missing'] }, [aggregate]), /不符/);
+});
+
+test('budget-listed forecasts remain visible and are deducted from the single composite budget without changing source values or totals', () => {
+  const source = [
+    row('normal', { amountCents: 150509650, summary: '10月货款', plans: [{ month: '2026-12', amountCents: 150509650 }] }),
+    row('oldAfter', { amountCents: 1043020, summary: '10月售后', plans: [{ month: '2026-12', amountCents: 1043020 }] }),
+    row('goods', { category: 'unregistered', summary: '11月货款', amountCents: 59151750,
+      plans: [{ month: '2026-12', amountCents: 59151750 }, { month: '2027-01', amountCents: 900 }] }),
+    row('after', { category: 'after_sales', summary: '11月售后', amountCents: 1500000, plans: [{ month: '2026-12', amountCents: 1500000 }] }),
+    row('unmatched', { category: 'shipment', supplier: '未确认供应商', amountCents: 1489200, plans: [{ month: '2026-12', amountCents: 1489200 }] }),
+  ];
+  const budgets = [budget('goodsBudget', { summary: source[2].summary, amountCents: 59151750, plans: [source[2].plans[0]] }),
+    budget('afterBudget', { summary: source[3].summary, amountCents: 1500000, plans: source[3].plans }),
+    budget('uncertain', { supplier: '未确认供应商', flowCode: 'MDST-DGFK20261201001', amountCents: 1489200, plans: source[4].plans }),
+    budget('all', { supplier: '多家供应商', amountCents: 200000000, raw: { 申请付款金额: 2000000 },
+      plans: [{ month: '2026-12', amountCents: 200000000 }], budgetOptions: { forecastCoverage: ['all'] } })];
+  const before = structuredClone({ source, budgets }), result = mergeMonthlyBudgets(source, budgets);
+  assert.deepEqual({ source, budgets }, before);
+  assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched', 'review', 'added']);
+  assert.deepEqual(result.suppressed.map(r => r.supplier), ['未确认供应商']);
+  const aggregate = result.records.find(r => r.key === 'all'), goods = result.records.find(r => r.key === 'goods');
+  assert.equal(aggregate.amountCents, 200000000); assert.equal(aggregate.raw.申请付款金额, 2000000);
+  assert.equal(aggregate.plans[0].amountCents, 139348250);
+  assert.equal(aggregate.plans[0].forecastAllocation.allocatedCents, 60651750);
+  assert.equal(result.rows[3].forecastAllocation.items.length, 2);
+  assert.equal(result.rows[0].forecastAllocationSource.budgetKey, 'all');
+  assert.deepEqual(goods.plans.map(p => p.amountCents), [59151750, 900]);
+  assert.equal(result.records.find(r => r.key === 'oldAfter').plans[0].amountCents, 1043020);
+  const december = result.records.flatMap(r => r.plans).filter(p => p.month === '2026-12');
+  assert.equal(december.reduce((sum, p) => sum + p.amountCents, 0), 351552670);
+  const resolved = resolveProgressPayments(result.records, { available: true, rows: [] });
+  const dashboard = buildDashboard(resolved.records, resolved.issues, [], { month: '2026-12' });
+  assert.equal(dashboard.summary.planCents, 351552670);
+  assert.equal(dashboard.summary.remainingCents, 351552670);
+  assert.equal(dashboard.summary.unappliedUnpaidCents, 351552670);
+  const updated = structuredClone(source);
+  updated[2].plans[0].amountCents += 1;
+  const refreshed = mergeMonthlyBudgets(updated, budgets);
+  assert.equal(refreshed.rows[0].status, 'review');
+  assert.equal(refreshed.records.some(r => r.key === 'goods' && r.plans.some(p => p.month === '2026-12')), false);
+  assert.equal(refreshed.rows[3].forecastAllocation.allocatedCents, 1500000);
+  assert.equal(refreshed.rows[3].forecastAllocation.remainingCents, 198500000);
+});
+
+test('allocated forecasts retain their own payment and application evidence while the residual budget is recalculated from its reduced plan', () => {
+  const paid = row('paid', { category: 'unregistered', flowCode: 'MDST-DGFK20261201001', applicationStatus: '已提交' });
+  const applied = row('applied', { category: 'shipment', supplier: '已申请供应商', applicationStatus: '已提交' });
+  const total = 50000;
+  const budgets = [budget('paidBudget', { flowCode: paid.flowCode }), budget('appliedBudget', { supplier: applied.supplier }),
+    budget('all', { supplier: '多家供应商', amountCents: total, plans: [{ month: '2026-12', amountCents: total }], budgetOptions: { forecastCoverage: ['all'] } })];
+  const merged = mergeMonthlyBudgets([paid, applied], budgets);
+  const resolved = resolveProgressPayments(merged.records, { available: true, rows: [{ flowCode: paid.flowCode,
+    supplier: paid.supplier, payer: paid.payer, amountCents: paid.amountCents, status: '已付款' }] });
+  const dashboard = buildDashboard(resolved.records, resolved.issues, [], { month: '2026-12' });
+  assert.equal(dashboard.summary.planCents, total);
+  assert.equal(dashboard.summary.paidCents, 12345);
+  assert.equal(dashboard.summary.remainingCents, 37655);
+  assert.equal(dashboard.summary.appliedUnpaidCents, 12345);
+  assert.equal(dashboard.summary.unappliedUnpaidCents, 25310);
+  assert.equal(resolved.records.find(r => r.key === 'all').plans[0].unpaidCents, 25310);
+  assert.equal(resolved.records.find(r => r.key === 'paid').plans[0].paymentEvidence[0].status, '已付款');
+});
+
+test('zero allocations are retained; ambiguous, negative, unknown or excessive allocations keep coverage and explain the review', () => {
+  const make = (detailAmount, aggregateAmount) => {
+    const source = row('source', { category: 'unregistered', amountCents: detailAmount, plans: [{ month: '2026-12', amountCents: detailAmount }] });
+    const detail = budget('detail', { amountCents: detailAmount, plans: source.plans });
+    const aggregate = budget('all', { supplier: '综合', amountCents: aggregateAmount, plans: [{ month: '2026-12', amountCents: aggregateAmount }], budgetOptions: { forecastCoverage: ['all'] } });
+    return { source, detail, aggregate };
+  };
+  for (const amount of [0, 12345]) {
+    const data = make(amount, amount), result = mergeMonthlyBudgets([data.source], [data.detail, data.aggregate]);
+    assert.equal(result.records.length, 2); assert.equal(result.suppressed.length, 0);
+    assert.equal(result.rows[1].forecastAllocation.remainingCents, 0);
+  }
+  for (const [detailAmount, aggregateAmount, multiple] of [[20, 10], [-1, 10], [null, 10], [1, null], [1, -1], [Number.MAX_SAFE_INTEGER + 1, 10], [1, 10, true]]) {
+    const data = make(detailAmount, aggregateAmount), budgets = [data.detail, data.aggregate];
+    if (multiple) budgets.push(budget('second', { supplier: '另一综合', amountCents: 100, plans: [{ month: '2026-12', amountCents: 100 }], budgetOptions: { forecastCoverage: ['second'] } }));
+    const result = mergeMonthlyBudgets([data.source], budgets);
+    assert.equal(result.suppressed.length, 1);
+    assert.equal(result.records.some(r => r.key === 'source'), false);
+    assert.equal(result.records.find(r => r.key === 'all').plans[0].amountCents, aggregateAmount);
+    assert.ok(result.rows[0].forecastAllocationReview);
+    assert.match(result.rows[0].message, /拆分待核对/);
+    assert.equal(result.issues.some(i => i.code === 'BUDGET_FORECAST_ALLOCATION_REVIEW'), true);
+  }
+});
+
+test('a composite budget merged into a covered forecast cannot be silently added back through allocation', () => {
+  const detail = row('detail', { category: 'unregistered' });
+  const composite = row('composite', { category: 'shipment', supplier: '综合', amountCents: 50000,
+    plans: [{ month: '2026-12', amountCents: 50000 }] });
+  const aggregate = budget('all', { supplier: '综合', amountCents: 50000, plans: composite.plans,
+    budgetOptions: { forecastCoverage: ['all'] } });
+  aggregate.manualDecision = { mode: 'merge', targetId: budgetTargets([composite])[0].targetId, budgetFingerprint: budgetFingerprint(aggregate) };
+  const result = mergeMonthlyBudgets([detail, composite], [budget('detailBudget'), aggregate]);
+  assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched']);
+  assert.equal(result.records.length, 0);
+  assert.equal(result.suppressed.length, 2);
+  assert.match(result.rows[1].forecastAllocationReview, /被覆盖的预估来源/);
+  assert.equal(result.rows[1].forecastAllocation, undefined);
+});
+
+test('a composite budget manually merged into a different month cannot move totals across months', () => {
+  const detail = row('detail', { category: 'unregistered' });
+  const january = row('january', { supplier: '综合', amountCents: 50000,
+    plans: [{ month: '2027-01', amountCents: 50000 }] });
+  const aggregate = budget('all', { supplier: '综合', amountCents: 50000,
+    plans: [{ month: '2026-12', amountCents: 50000 }], budgetOptions: { forecastCoverage: ['all'] } });
+  aggregate.manualDecision = { mode: 'merge', targetId: budgetTargets([january])[0].targetId, budgetFingerprint: budgetFingerprint(aggregate) };
+  const result = mergeMonthlyBudgets([detail, january], [budget('detailBudget'), aggregate]);
+  assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched']);
+  assert.equal(result.suppressed.length, 1);
+  assert.deepEqual(result.records.flatMap(r => r.plans), january.plans);
+  assert.match(result.rows[1].forecastAllocationReview, /不能跨月拆分/);
+  assert.equal(result.rows[1].forecastAllocation, undefined);
 });
 
 test('month activation, conflict checks, restoration, persistence, permissions and exact export are consistent', async t => {

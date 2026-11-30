@@ -62,7 +62,7 @@ export function mergeMonthlyBudgets(sourceRecords, budgets) {
     claims.set(entry.id, (claims.get(entry.id) || 0) + 1);
     if (c.decision?.mode === 'merge') manualClaims.set(entry.id, (manualClaims.get(entry.id) || 0) + 1);
   }
-  const coveredMonths = new Set();
+  const coveredMonths = new Set(), coverage = [], matchedForecasts = [];
   const newIdentities = new Map();
   for (const c of candidates) {
     const b = c.budget;
@@ -84,27 +84,80 @@ export function mergeMonthlyBudgets(sourceRecords, budgets) {
       : status === 'matched' ? usePayer && !equal(selected[0].record, b, ['payer']) ? '同一笔，采用已确认的预算付款主体；金额只计一次。' : '同一笔，沿用现有付款记录及支付依据，金额只计一次。'
       : status === 'added' ? coversForecast ? '补入综合预算，覆盖本月三类预估，不重复相加。' : '未找到对应记录，补入月度付款台账。'
         : duplicated ? '预算内存在相同记录，暂不新增，请核对是否重复。' : '存在同笔候选，但月份、金额、主体或摘要不一致，或不能唯一对应；暂不重复计入。';
-    rows.push({ ...b, month, status, message, coversForecast, decisionStale, canCorrectPayer: !duplicated && payerCandidates.length === 1 && !selected.length,
-      matches: (status === 'matched' ? selected : related).map(describe) });
+    const resultRow = { ...b, month, status, message, coversForecast, decisionStale, canCorrectPayer: !duplicated && payerCandidates.length === 1 && !selected.length,
+      matches: (status === 'matched' ? selected : related).map(describe) };
+    rows.push(resultRow);
     if (status === 'review') {
       issues.push({ code: 'BUDGET_MATCH_REVIEW', severity: 'warning', slotId: BUDGET_SLOT.id, payer: b.payer, sourceSheet: b.sourceSheet, sourceRow: b.sourceRow,
         filename: b.filename, message: `${b.supplier}，${month}，${b.amountCents / 100}元：${message}`, relatedRecordKeys: [...new Set(related.map(e => e.record.key))] });
       continue;
     }
     if (coversForecast) coveredMonths.add(month);
+    let combinedRecord, combinedPlan;
     if (status === 'matched') {
       const target = selected[0].record;
+      combinedRecord = target; combinedPlan = selected[0].plan;
       if (usePayer && payerCandidates.some(e => e.id === selected[0].id) && missingPayer(target.payer)) { target.originalPayer = target.payer; target.payer = b.payer; }
       target.notes = [target.notes, `月度预算已合并：${location(b)}；${month}；${b.amountCents / 100}元；预算付款主体：${b.payer}；计划付款时间：${b.budgetPlannedDate || '未填写'}。`].filter(Boolean).join('\n');
+      if (!coversForecast && forecasts.has(target.category)) matchedForecasts.push({ budget: b, row: resultRow, entry: selected[0] });
     } else {
-      records.push({ ...b, notes: [b.notes, `月度预算补充；原分类：${b.budgetCategory}；计划付款时间：${b.budgetPlannedDate || '未填写'}（不作为已付依据）。`, coversForecast ? '本月三类预估已包含在此综合预算中。' : ''].filter(Boolean).join('\n') });
+      combinedRecord = { ...structuredClone(b), notes: [b.notes, `月度预算补充；原分类：${b.budgetCategory}；计划付款时间：${b.budgetPlannedDate || '未填写'}（不作为已付依据）。`, coversForecast ? '本月三类预估已包含在此综合预算中。' : ''].filter(Boolean).join('\n') };
+      combinedPlan = combinedRecord.plans[0];
+      records.push(combinedRecord);
       issues.push(...(b.budgetIssues || []));
+    }
+    if (coversForecast) coverage.push({ budget: b, row: resultRow, record: combinedRecord, plan: combinedPlan });
+  }
+  const retainedForecastPlans = new Set();
+  for (const month of coveredMonths) {
+    const details = matchedForecasts.filter(item => item.entry.plan.month === month);
+    if (!details.length) continue;
+    const aggregates = coverage.filter(item => item.row.month === month), aggregate = aggregates[0];
+    const amounts = details.map(item => item.entry.plan.amountCents);
+    const valid = amount => Number.isSafeInteger(amount) && amount >= 0;
+    const allocated = amounts.every(valid) ? amounts.reduce((sum, amount) => sum + BigInt(amount), 0n) : null;
+    const original = aggregate.plan.amountCents;
+    const reason = aggregates.length !== 1 ? '同月有多笔综合预算，无法确定应从哪一笔拆出。'
+      : !valid(original) || allocated === null ? '综合预算或明细金额未知、为负数或超出安全范围，无法确定拆分金额。'
+      : allocated > BigInt(original) ? '单列预估明细合计超过综合预算金额，无法拆分。'
+      : aggregate.plan.month !== month ? '综合预算与其合并来源的计划月份不同，不能跨月拆分。'
+      : aggregate.budget.plans[0].amountCents !== original ? '综合预算与其合并来源的计划金额不同，无法拆分。'
+      : forecasts.has(aggregate.record.category) ? '综合预算本身已合并到被覆盖的预估来源，不能直接拆分并重新计入。'
+      : ['negotiated', 'negotiated_normal'].includes(aggregate.record.category) ? '综合预算已对应谈判分期，不能直接拆分原付款及申请依据。' : null;
+    if (reason) {
+      for (const item of [...aggregates, ...details]) {
+        item.row.forecastAllocationReview = reason;
+        item.row.message += ` 综合预算拆分待核对：${reason} 保持原覆盖方式，相关预估明细暂不单列。`;
+      }
+      issues.push({ code: 'BUDGET_FORECAST_ALLOCATION_REVIEW', severity: 'warning', slotId: BUDGET_SLOT.id,
+        sourceSheet: aggregate.budget.sourceSheet, sourceRow: aggregate.budget.sourceRow, recordKey: aggregate.record.key,
+        message: `${month}：${reason} 保持原覆盖方式。`, relatedRecordKeys: details.map(item => item.entry.record.key) });
+      continue;
+    }
+    const allocation = { month, originalCents: original, allocatedCents: Number(allocated), remainingCents: original - Number(allocated),
+      items: details.map(item => ({ budgetKey: item.budget.key, budgetLocation: location(item.budget), ...describe(item.entry) })) };
+    const note = `综合预算原额 ${(original / 100).toFixed(2)}元；已拆出单列预估 ${(allocation.allocatedCents / 100).toFixed(2)}元；本笔计入余额 ${(allocation.remainingCents / 100).toFixed(2)}元，总额不变。`;
+    aggregate.row.forecastAllocation = allocation;
+    aggregate.row.message += ` ${note}`;
+    aggregate.record.forecastAllocations = [...(aggregate.record.forecastAllocations || []), allocation];
+    aggregate.record.notes = [aggregate.record.notes, note].filter(Boolean).join('\n');
+    aggregate.plan.amountCents = allocation.remainingCents;
+    aggregate.plan.forecastAllocation = allocation;
+    retainedForecastPlans.add(aggregate.plan);
+    for (const item of details) {
+      const source = { budgetKey: aggregate.budget.key, location: location(aggregate.budget), month, amountCents: item.entry.plan.amountCents };
+      item.row.forecastAllocationSource = source;
+      item.entry.plan.forecastAllocationSource = source;
+      const detailNote = `已从综合预算拆出单列：${source.location}；${month}；${(source.amountCents / 100).toFixed(2)}元，综合预算同步扣减，不重复计入。`;
+      item.row.message += ` ${detailNote}`;
+      item.entry.record.notes = [item.entry.record.notes, detailNote].filter(Boolean).join('\n');
+      retainedForecastPlans.add(item.entry.plan);
     }
   }
   const suppressed = [];
   for (const record of records) if (forecasts.has(record.category)) {
     record.plans = record.plans.filter(plan => {
-      if (!coveredMonths.has(plan.month)) return true;
+      if (!coveredMonths.has(plan.month) || retainedForecastPlans.has(plan)) return true;
       suppressed.push({ supplier: record.supplier, month: plan.month, amountCents: plan.amountCents, location: location(record), message: '已包含在本月综合预算中，不重复相加。' });
       return false;
     });

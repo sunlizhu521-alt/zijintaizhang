@@ -180,6 +180,9 @@ export async function scopedDashboardExport(data, scope, filters = {}) {
     { name: '汇总注意', value: '父级和子级存在包含关系，请勿再次累加。明细末尾合计行不重复计入业务记录。' },
   ]);
   // Generated text dates use the same display form as the dashboard, including raw evidence.
-  book.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => { if (typeof cell.value === 'string') cell.value = text(cell.value); })));
+  book.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => {
+    if (typeof cell.value === 'string') cell.value = text(cell.value);
+    if (typeof cell.value === 'number') cell.numFmt = '0.00';
+  })));
   return { title, buffer: await book.xlsx.writeBuffer() };
 }
