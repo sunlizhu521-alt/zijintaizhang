@@ -49,7 +49,7 @@ test('delivery file versions stay separate from finance and order archive, with 
   assert.equal(board.data.rows[0].status, undefined);
   assert.equal((await f.request('/delivery/dashboard?stage=inbound', { session: admin })).status, 400);
   const financeSlots = await f.request('/files', { session: admin });
-  assert.equal(financeSlots.data.slots.length, 4);
+  assert.equal(financeSlots.data.slots.length, 5);
   assert.ok(financeSlots.data.slots.every(s => !s.currentVersionId));
   const archive = await f.request('/orders', { session: admin });
   assert.equal(archive.data.slots.length, 1);
@@ -102,5 +102,5 @@ test('legacy XLS is accepted only in delivery slots and downloaded without conve
   assert.equal(result.headers.get('content-type'), 'application/vnd.ms-excel');
   assert.deepEqual(result.bytes, original);
   assert.equal((await f.preview('schedule', original, admin, '旧版收料.xls')).status, 422);
-  assert.equal((await f.request('/files', { session: admin })).data.slots.length, 4);
+  assert.equal((await f.request('/files', { session: admin })).data.slots.length, 5);
 });

@@ -1,5 +1,5 @@
 import { reviewIssueCount } from '../shared/issue-level.js';
-import { PARSER_VERSION, SLOTS } from '../shared/constants.js';
+import { PARSER_VERSION, FUNDS_FILE_SLOTS as SLOTS } from '../shared/constants.js';
 import { audit, transaction } from './db.js';
 import { runParser } from './parse-job.js';
 

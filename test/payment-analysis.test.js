@@ -112,7 +112,7 @@ test('OA上传、失败保留、恢复、重启以及资金付款台账隔离；
   let result = await f.request('/payment-analysis?paymentCategory=all&year=2026', { session: admin });
   assert.equal(result.data.summary.currentCents, 10000);
   assert.equal((await f.request('/dashboard?from=2026-11&to=2026-12', { session: admin })).data.records.length, 0);
-  assert.equal((await f.request('/files', { session: admin })).data.slots.length, 4);
+  assert.equal((await f.request('/files', { session: admin })).data.slots.length, 5);
   const badDraft = await f.preview('corporate_oa', await source([sourceRow('x', null, '错误')]), admin);
   assert.equal((await f.activate('corporate_oa', badDraft, admin)).status, 422);
   assert.equal((await f.request('/oa-flows', { session: admin })).data.version.id, initial.versionId);

@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { isLegacyWorkbook, loadDeliveryWorkbook } from './delivery-workbook.js';
 import yauzl from 'yauzl';
-import { ALL_SLOTS, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, PARSER_VERSION } from '../shared/constants.js';
+import { ALL_SLOTS, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, BUDGET_SLOT, PARSER_VERSION } from '../shared/constants.js';
 import { oaSheetMetadata, parseOaWorkbook } from './oa-parser.js';
 import { findDuplicateIssues } from './dashboard.js';
 import { classifyPlanPayments, commentPaymentState } from './payment-status.js';
@@ -206,7 +206,7 @@ function sheetMetadata(workbook, slotId) {
     const isSchedule = slotId === 'schedule';
     const isProgress = isSchedule && sheet.name === '付款进度整理';
     const expected = isSchedule && ['谈判付款', '正常付款'].includes(sheet.name);
-    const forecast = ['预估付款月份', '供应商名称', '付款主体', '摘要', '申请付款金额', '账期', '备注'].every(label => columnOf(headers, [label]));
+    const forecast = ['预估付款月份', '供应商名称', '付款主体', '摘要', '申请付款金额', ...(slotId === BUDGET_SLOT.id ? ['分类', '跟单员', '付款时间'] : ['账期']), '备注'].every(label => columnOf(headers, [label]));
     const eligible = isSchedule ? (expected && !!supplier) || (isProgress && Object.values(progressFields).every(names => columnOf(headers, names))) : forecast;
     const backup = /原始|备份|汇总|合计/.test(sheet.name);
     let count = 0;
@@ -214,7 +214,7 @@ function sheetMetadata(workbook, slotId) {
       if (number > rowNumber && textOf(row.getCell(supplier)) && !/^(合计|总计|小计|汇总)$/.test(textOf(row.getCell(supplier)))) count++;
     });
     return { name: sheet.name, eligible, defaultSelected: eligible && (isSchedule || (!backup && sheet.state === 'visible')),
-      reason: !eligible ? (isSchedule ? (!expected && !isProgress ? '辅助工作表，不计入付款记录。' : '未识别到必需表头，请检查原表。') : '缺少预估模板必需表头。') : isProgress ? '仅提供付款状态依据，不增加业务记录或汇总金额。' : backup ? '原始、备份或汇总工作表，默认不计入。' : sheet.state !== 'visible' ? '隐藏工作表，默认不计入。' : '', recordCount: isProgress ? 0 : count,
+      reason: !eligible ? (isSchedule ? (!expected && !isProgress ? '辅助工作表，不计入付款记录。' : '未识别到必需表头，请检查原表。') : slotId === BUDGET_SLOT.id ? '月度预算须有预估付款月份、分类、跟单员、供应商名称、付款主体、摘要、申请付款金额、付款时间、备注。' : '缺少预估模板必需表头。') : isProgress ? '仅提供付款状态依据，不增加业务记录或汇总金额。' : backup ? '原始、备份或汇总工作表，默认不计入。' : sheet.state !== 'visible' ? '隐藏工作表，默认不计入。' : '', recordCount: isProgress ? 0 : count,
       ...(isProgress ? { kind: 'reference', referenceCount: count } : {}) };
   });
 }
@@ -223,7 +223,7 @@ export async function inspectWorkbook(buffer, slotId) {
   const workbook = await loadWorkbook(buffer, slotId);
   if (slotId === OA_SLOT.id) return { kind: 'corporate_oa', sheets: oaSheetMetadata(workbook, textOf) };
   if (isDeliverySlot(slotId)) return { kind: 'delivery', sheets: deliverySheetMetadata(workbook, slotId) };
-  return { ...(slotId === ORDER_SLOT.id ? { kind: 'archive' } : {}), sheets: sheetMetadata(workbook, slotId) };
+  return { ...(slotId === ORDER_SLOT.id ? { kind: 'archive' } : slotId === BUDGET_SLOT.id ? { kind: 'monthly_budget' } : {}), sheets: sheetMetadata(workbook, slotId) };
 }
 
 function noteOf(cell) {
@@ -362,6 +362,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
       const paidCents = slotId === 'schedule' ? money(paidCol) : null;
       const remainingCents = slotId === 'schedule' ? money(remainingCol) : null;
       const date = category === 'normal_unreconciled' ? estimatedDate : parseDate(valueOf(row.getCell(dateCol)), workbook.properties.date1904);
+      if (slotId === BUDGET_SLOT.id && !date) { error(`${row.getCell(dateCol).address}：月度预算须填写带年份的有效预估付款月份。`); return; }
       const getText = names => {
         const column = columnOf(headers, names);
         return column ? textOf(row.getCell(column)) : '';
@@ -434,6 +435,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
         amountCents, paidCents, remainingCents, status, settled,
         applicationStatus: getText(['是否提交付款申请单', '是否已申请', '是否申请']),
         currentNode: getText(['当前节点']), dueDate: date?.date ?? null,
+        ...(slotId === BUDGET_SLOT.id ? { budgetCategory: getText(['分类']), budgetPlannedDate: parseDate(valueOf(row.getCell(columnOf(headers, ['付款时间']))), workbook.properties.date1904)?.date ?? null } : {}),
         notes: notes.join('\n'), plans, raw, comments, ...(sourceCategory === 'negotiated' ? { applicationInstallments } : {}),
       });
       if (records.length > MAX_RECORDS) throw invalid('文件有效记录超过 100,000 条，请拆分后上传。');
@@ -442,7 +444,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
   if (errors.length) throw invalid(`发现 ${errors.length} 处数据错误，未替换当前文件。`, errors);
   if (!records.length) throw invalid('所选工作表没有有效业务记录，未替换当前文件。');
   issues.push(...findDuplicateIssues(records));
-  return { parserVersion: PARSER_VERSION,
+  return { parserVersion: PARSER_VERSION, ...(slotId === BUDGET_SLOT.id ? { kind: 'monthly_budget', months: [...new Set(records.flatMap(r => r.plans.map(p => p.month)))].sort() } : {}),
     records: paymentProgress ? resolveProgressPayments(records, paymentProgress).records : records,
     issues, selectedSheets: paymentProgress && workbook.getWorksheet('付款进度整理') ? [...selected, '付款进度整理'] : selected,
     sheets, ...(paymentProgress ? { paymentProgress } : {}) };

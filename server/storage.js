@@ -1,6 +1,7 @@
 import { reviewIssueCount } from '../shared/issue-level.js';
 import { randomUUID } from 'node:crypto';
-import { ALL_SLOTS, PARSER_VERSION, SLOTS } from '../shared/constants.js';
+import { ALL_SLOTS, PARSER_VERSION, SLOTS, BUDGET_SLOT } from '../shared/constants.js';
+import { mergeMonthlyBudgets } from './monthly-budget.js';
 import { audit, transaction } from './db.js';
 import { resolveProgressPayments } from './payment-progress.js';
 
@@ -27,6 +28,9 @@ export function initializeStorage(db) {
       token TEXT PRIMARY KEY, slot_id TEXT NOT NULL REFERENCES file_slots(id),
       user_id TEXT NOT NULL REFERENCES users(id), base_revision INTEGER NOT NULL,
       filename TEXT NOT NULL, content BLOB NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS monthly_budget_versions (
+      month TEXT PRIMARY KEY, version_id TEXT NOT NULL REFERENCES file_versions(id)
     );
   `);
   const insert = db.prepare('INSERT OR IGNORE INTO file_slots(id) VALUES (?)');
@@ -98,9 +102,11 @@ export function activateDraft(db, draft, parsed, revision, event) {
     db.prepare('UPDATE file_slots SET current_version_id=?, revision=revision+1, updated_at=?, updated_by=? WHERE id=?')
       .run(id, now, event.actor, draft.slot_id);
     db.prepare('DELETE FROM upload_drafts WHERE token=?').run(draft.token);
+    if (draft.slot_id === BUDGET_SLOT.id) setBudgetMonths(db, id, parsed);
     audit(db, { ...event, kind: 'operation', action: '上传并替换文件', target: draft.slot_id, outcome: 'success',
       details: { previousVersionId: slot.current_version_id, versionId: id, filename: draft.filename,
-        recordCount: parsed.records.length, issueCount: reviewIssueCount(parsed.issues), selectedSheets: parsed.selectedSheets } });
+        recordCount: parsed.records.length, issueCount: reviewIssueCount(parsed.issues), selectedSheets: parsed.selectedSheets,
+        ...(parsed.budgetOptions ? { budgetOptions: parsed.budgetOptions, months: parsed.months } : {}) } });
     return { slot: listSlots(db, ALL_SLOTS).find(s => s.id === draft.slot_id), version: { id } };
   });
 }
@@ -131,7 +137,7 @@ export function versionDetails(db, slotId, id) {
   const cached = db.prepare('SELECT parsed_json,record_count,issue_count FROM file_parse_cache WHERE version_id=? AND parser_version=?')
     .get(id, PARSER_VERSION);
   const parsed = JSON.parse(cached?.parsed_json ?? row.parsed_json);
-  if (['delivery', 'corporate_oa'].includes(parsed.kind)) return {
+  if (['delivery', 'corporate_oa', 'monthly_budget'].includes(parsed.kind)) return {
     version: versionInfo({ ...row, ...cached, current: requireSlot(db, slotId).current_version_id === id }),
     kind: parsed.kind, selectedSheets: parsed.selectedSheets,
     records: parsed.records.map(r => ({ ...r, filename: row.filename, versionId: row.id, slotId })),
@@ -149,16 +155,17 @@ export function versionDetails(db, slotId, id) {
 export function restoreVersion(db, slotId, id, revision, event) {
   return transaction(db, () => {
     const slot = requireSlot(db, slotId); checkRevision(slot, revision);
-    getVersion(db, slotId, id);
+    const version = getVersion(db, slotId, id);
     if (slot.current_version_id === id) throw fail(400, '该版本已经是当前有效版本');
     db.prepare('UPDATE file_slots SET current_version_id=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=?')
       .run(id, new Date().toISOString(), event.actor, slotId);
+    if (slotId === BUDGET_SLOT.id) setBudgetMonths(db, id, JSON.parse(version.parsed_json));
     audit(db, { ...event, kind: 'operation', action: '恢复历史版本', target: slotId, outcome: 'success',
       details: { previousVersionId: slot.current_version_id, versionId: id } });
     return { slot: listSlots(db, ALL_SLOTS).find(s => s.id === slotId) };
   });
 }
-export function activeData(db) {
+export function activeData(db, { includeBudget = true } = {}) {
   const records = []; const issues = [];
   for (const row of db.prepare(`SELECT v.id,v.slot_id,v.filename,COALESCE(c.parsed_json,v.parsed_json) AS parsed_json FROM file_slots s
     JOIN file_versions v ON v.id=s.current_version_id
@@ -168,9 +175,40 @@ export function activeData(db) {
     records.push(...parsed.records.map(r => ({ ...r, slotId: row.slot_id, versionId: row.id, filename: row.filename })));
     issues.push(...parsed.issues.map(i => ({ ...i, slotId: row.slot_id, versionId: row.id })));
   }
+  const budget = includeBudget ? mergeMonthlyBudgets(records, activeBudgetRecords(db)) : { records, issues: [], rows: [], suppressed: [] };
   const context = currentProgress(db);
-  const resolved = resolveProgressPayments(records, context.progress, context.source);
-  return { records: resolved.records, issues: [...issues, ...resolved.issues], slots: listSlots(db) };
+  const resolved = resolveProgressPayments(budget.records, context.progress, context.source);
+  const retained = new Set(budget.records.map(r => r.key));
+  const slots = listSlots(db);
+  if (includeBudget && budget.rows.length) slots.push(...listSlots(db, [BUDGET_SLOT]));
+  return { records: resolved.records, issues: [...issues.filter(i => !i.recordKey || retained.has(i.recordKey)), ...budget.issues, ...resolved.issues], slots,
+    budgetReconciliation: budget.rows, budgetSuppressed: budget.suppressed };
+}
+
+function setBudgetMonths(db, versionId, parsed) {
+  const update = db.prepare('INSERT INTO monthly_budget_versions VALUES (?,?) ON CONFLICT(month) DO UPDATE SET version_id=excluded.version_id');
+  for (const month of parsed.months) update.run(month, versionId);
+}
+export function budgetMonthVersions(db) {
+  return db.prepare(`SELECT m.month,v.id AS versionId,v.filename,v.uploaded_at AS uploadedAt
+    FROM monthly_budget_versions m JOIN file_versions v ON v.id=m.version_id ORDER BY m.month DESC`).all();
+}
+function activeBudgetRecords(db) {
+  const records = [];
+  for (const row of db.prepare(`SELECT v.*,group_concat(m.month) AS active_months,COALESCE(c.parsed_json,v.parsed_json) AS effective_parsed_json
+    FROM monthly_budget_versions m JOIN file_versions v ON v.id=m.version_id
+    LEFT JOIN file_parse_cache c ON c.version_id=v.id AND c.parser_version=? GROUP BY v.id`).all(PARSER_VERSION)) {
+    const original = JSON.parse(row.parsed_json), parsed = JSON.parse(row.effective_parsed_json), months = new Set(row.active_months.split(','));
+    records.push(...parsed.records.filter(r => months.has(r.plans[0].month)).map(r => ({ ...r, budgetRowKey: r.key, key: `${row.id}:${r.key}`,
+      filename: row.filename, versionId: row.id, budgetOptions: original.budgetOptions || {},
+      budgetIssues: parsed.issues.filter(i => i.recordKey === r.key).map(i => ({ ...i, recordKey: `${row.id}:${r.key}`, filename: row.filename, versionId: row.id })) })));
+  }
+  return records;
+}
+export function budgetSourceRevision(db) { return JSON.stringify(listSlots(db).map(s => [s.id, s.revision])); }
+export function previewBudget(db, parsed) {
+  return mergeMonthlyBudgets(activeData(db, { includeBudget: false }).records,
+    parsed.records.map(r => ({ ...r, budgetOptions: parsed.budgetOptions || {} })));
 }
 
 export function activeSlotData(db, slotId) {

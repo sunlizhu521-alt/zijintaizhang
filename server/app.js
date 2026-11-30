@@ -7,7 +7,9 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync } from 'node:fs';
-import { API_PATH, BASE_PATH, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, DELIVERY_SLOTS } from '../shared/constants.js';
+import { API_PATH, BASE_PATH, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, DELIVERY_SLOTS, BUDGET_SLOT, FUNDS_FILE_SLOTS } from '../shared/constants.js';
+import { validateBudgetOptions } from './monthly-budget.js';
+import { budgetExport } from './budget-export.js';
 import { buildPaymentAnalysis, oaFlowList } from './payment-analysis.js';
 import { paymentAnalysisExport, oaFlowsExport } from './payment-analysis-export.js';
 import { createAuth } from './auth.js';
@@ -19,7 +21,7 @@ import { runParser } from './parse-job.js';
 import { dashboardExport, logsExport } from './exports.js';
 import { dashboardExportScope, scopedDashboardExport } from './dashboard-export.js';
 import { initializeStorage, fail, requireSlot, listSlots, createDraft, getDraft, activateDraft,
-  listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData } from './storage.js';
+  listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData, previewBudget, budgetSourceRevision, budgetMonthVersions } from './storage.js';
 
 const distDefault = fileURLToPath(new URL('../dist/', import.meta.url));
 function requestEvent(req) {
@@ -133,7 +135,24 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     audit(db, { ...requestEvent(req), kind: 'operation', action: '导出看板明细', outcome: 'success', details: { ...filters, ...scope } });
     excelResponse(res, result.title, result.buffer);
   });
-  api.get('/files', permission('files'), (req, res) => res.json({ slots: listSlots(db) }));
+  api.get('/files', permission('files'), (req, res) => res.json({ slots: listSlots(db, FUNDS_FILE_SLOTS) }));
+  api.get('/monthly-budget', permission('files'), (req, res) => {
+    const data = activeData(db);
+    res.json({ rows: data.budgetReconciliation, suppressed: data.budgetSuppressed, months: budgetMonthVersions(db) });
+  });
+  api.get('/monthly-budget/export', permission('files'), permission('export'), async (req, res) => {
+    const data = activeData(db), buffer = await budgetExport(data);
+    audit(db, { ...requestEvent(req), kind: 'operation', action: '导出月度预算合并明细', outcome: 'success', details: { months: budgetMonthVersions(db), recordCount: data.budgetReconciliation.length } });
+    excelResponse(res, '月度预算合并明细', buffer);
+  });
+  api.post('/monthly-budget/preview', permission('files'), permission('upload'), async (req, res) => {
+    const draft = getDraft(db, req.body.token, BUDGET_SLOT.id, req.user.id);
+    if (req.body.budgetSourceRevision !== budgetSourceRevision(db)) throw fail(409, '付款来源已更新，请重新上传预算并确认匹配结果。');
+    const parsed = await runParser('parse', Buffer.from(draft.content), { slotId: BUDGET_SLOT.id });
+    parsed.budgetOptions = validateBudgetOptions(req.body.budgetOptions, parsed.records);
+    const result = previewBudget(db, parsed);
+    res.json({ budget: result.rows, suppressed: result.suppressed });
+  });
   const analysis = query => buildPaymentAnalysis(activeSlotData(db, OA_SLOT.id), activeSlotData(db, 'schedule'), query);
   api.get('/payment-analysis', permission('dashboard'), (req, res) => res.json(analysis(req.query)));
   api.get('/payment-analysis/export', permission('dashboard'), permission('export'), async (req, res) => {
@@ -172,13 +191,22 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
       const categoryCounts = {};
       parsed.records.forEach(r => { categoryCounts[r.category] = (categoryCounts[r.category] || 0) + 1; });
       res.json({ ...draft, ...(inspected.kind ? { kind: inspected.kind } : {}), filename, sheets: inspected.sheets, selectedSheets, recordCount: parsed.records.length,
-        issueCount: reviewIssueCount(parsed.issues), issues: parsed.issues, categoryCounts, validationError });
+        issueCount: reviewIssueCount(parsed.issues), issues: parsed.issues, categoryCounts, validationError,
+        ...(slotId === BUDGET_SLOT.id && !validationError ? { budget: previewBudget(db, parsed).rows, budgetSourceRevision: budgetSourceRevision(db), months: parsed.months } : {}) });
     });
   api.post('/files/:slotId/activate', permission('files'), permission('upload'), async (req, res) => {
     const draft = getDraft(db, req.body.token, req.params.slotId, req.user.id);
     const selectedSheets = req.body.selectedSheets;
     if (!Array.isArray(selectedSheets) || selectedSheets.length > (req.params.slotId === ORDER_SLOT.id ? 5000 : 100) || selectedSheets.some(s => typeof s !== 'string' || s.length > 100)) throw fail(400, '请选择有效的工作表');
     const parsed = await runParser('parse', Buffer.from(draft.content), { slotId: req.params.slotId, selectedSheets });
+    if (req.params.slotId === BUDGET_SLOT.id) {
+      if (req.body.budgetSourceRevision !== budgetSourceRevision(db)) throw fail(409, '付款来源已更新，请重新上传预算并确认匹配结果。');
+      parsed.budgetOptions = validateBudgetOptions(req.body.budgetOptions, parsed.records);
+      const result = previewBudget(db, parsed);
+      for (const key of parsed.budgetOptions.payerCorrections) {
+        if (result.rows.find(r => r.key === key)?.status !== 'matched') throw fail(409, '所选付款主体修正不能唯一匹配，请重新预览。');
+      }
+    }
     // A permission reset during workbook parsing must take effect before activation.
     auth.authenticate(req, res, () => permission('files')(req, res, () => permission('upload')(req, res, () => {
       res.json(activateDraft(db, draft, parsed, req.body.baseRevision, requestEvent(req)));

@@ -216,7 +216,7 @@ test('四个槽位支持中文文件名、分表校验及独立激活，坏文�
   const admin = await f.login();
   const scheduleBytes = await syntheticSchedule();
   const initial = await f.request('/files', { session: admin });
-  assert.equal(initial.data.slots.length, 4);
+  assert.equal(initial.data.slots.length, 5);
   assert.ok(initial.data.slots.every(slot => slot.currentVersionId === null));
   const schedule = await f.upload('schedule', scheduleBytes, admin, '付款节奏合成_V1.xlsx');
   assert.equal(schedule.draft.data.filename, '付款节奏合成_V1.xlsx');
@@ -431,7 +431,7 @@ test('筛选导出可重新读取，时间待定中文显示，无 Table/隐藏�
   const incompleteStats = Object.fromEntries(incomplete.getWorksheet('统计口径').getRows(2, incomplete.getWorksheet('统计口径').rowCount - 1)
     .map(row => [row.getCell(1).value, row.getCell(2).value]));
   for (const name of ['期间计划（含预估）', '期间已付', '期间未付', '已申请未付', '未申请未付']) assert.equal(incompleteStats[name], 0, name);
-  assert.match(incompleteStats['父子汇总'], /正常付款展开为五行来源汇总/);
+  assert.match(incompleteStats['父子汇总'], /正常付款展开为来源汇总/);
   await f.upload('schedule', await syntheticSchedule(), admin, '合成付款.xlsx');
   await f.upload('shipment', await syntheticForecast(30, { pending: true }), admin, '时间待定.xlsx');
   const response = await f.request('/dashboard/export?from=2026-11&to=2026-11', { session: admin });

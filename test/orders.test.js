@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ExcelJS from 'exceljs';
-import { ORDER_SLOT, SLOTS } from '../shared/constants.js';
+import { ORDER_SLOT, FUNDS_FILE_SLOTS } from '../shared/constants.js';
 import { inspectWorkbook, parseWorkbook } from '../server/parser.js';
 import { appFixture, syntheticSchedule, syntheticForecast } from './helpers.js';
 
@@ -80,7 +80,7 @@ test('订单空模板可归档，任意订单文件均不进入资金看板或�
   // Even a workbook shaped like the payment source remains an order archive.
   await f.upload(slotId, await syntheticSchedule(), admin);
   assert.deepEqual((await f.request('/dashboard', { session: admin })).data, before);
-  assert.deepEqual((await f.request('/files', { session: admin })).data.slots.map(slot => slot.id), SLOTS.map(slot => slot.id));
+  assert.deepEqual((await f.request('/files', { session: admin })).data.slots.map(slot => slot.id), FUNDS_FILE_SLOTS.map(slot => slot.id));
   assert.equal((await f.request('/orders', { session: admin })).data.slots.length, 1);
 });
 

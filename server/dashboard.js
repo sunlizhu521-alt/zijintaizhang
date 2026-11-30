@@ -149,8 +149,8 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}) {
     applicationReviewCents: paymentPlanTotals(applicationReviewRecords.flatMap(record => record.selectedPlans)
       .filter(plan => plan.applicationState === 'review' && plan.unappliedUnpaidCents === null)).unpaidCents,
     uncertainCount: totals.uncertainCount,
-    forecastCents: { shipment: 0, after_sales: 0, unregistered: 0 },
-    pendingPlanCents: 0, pendingForecastCents: { shipment: 0, after_sales: 0, unregistered: 0 },
+    forecastCents: { shipment: 0, after_sales: 0, unregistered: 0, ...(records.some(r => r.category === 'monthly_budget') ? { monthly_budget: 0 } : {}) },
+    pendingPlanCents: 0, pendingForecastCents: { shipment: 0, after_sales: 0, unregistered: 0, ...(records.some(r => r.category === 'monthly_budget') ? { monthly_budget: 0 } : {}) },
     missingPaidCount: selectedRecords.filter(record => record.selectedPaidCents === null).length,
     missingRemainingCount: selectedRecords.filter(record => record.selectedUnpaidCents === null).length,
     ledgerRecordCount: selectedRecords.filter(record => ledgerCategories.has(record.category)).length,

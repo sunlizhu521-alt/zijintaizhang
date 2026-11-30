@@ -1,7 +1,7 @@
-import { CATEGORIES, LEDGER_CATEGORIES, SLOTS } from '../shared/constants.js';
+import { CATEGORIES, LEDGER_CATEGORIES, FUNDS_FILE_SLOTS } from '../shared/constants.js';
 
 const forecasts = ['shipment', 'after_sales', 'unregistered'];
-const normal = ['negotiated_normal', 'normal', 'normal_unreconciled', ...forecasts];
+const normal = ['negotiated_normal', 'normal', 'normal_unreconciled', ...forecasts, 'monthly_budget'];
 const leaf = (id, parentId, depth) => ({ id, label: CATEGORIES[id], parentId, depth, categories: [id] });
 const rows = [
   { id: 'negotiated_group', label: '谈判付款', parentId: null, depth: 0, categories: ['negotiated'] },
@@ -12,6 +12,7 @@ const rows = [
   { ...leaf('unregistered', 'normal_group', 1), label: '正常付款-已付货未对账预估' },
   { ...leaf('after_sales', 'normal_group', 1), label: '正常付款-配件发货预估' },
   { ...leaf('shipment', 'normal_group', 1), label: '正常付款-发货计划预估' },
+  leaf('monthly_budget', 'normal_group', 1),
   { id: 'total', label: '总合计', parentId: null, depth: 0, categories: Object.keys(CATEGORIES) },
 ];
 const emptyCell = () => ({ paidCents: 0, unpaidCents: 0, totalCents: 0, uncertainCount: 0 });
@@ -52,10 +53,10 @@ export function paymentTableTotals(plans) {
 
 export function buildPaymentTable(records, months, slots) {
   const uploaded = new Set(slots.filter(slot => slot.currentVersionId).map(slot => slot.id));
-  const slotNames = Object.fromEntries(SLOTS.map(slot => [slot.id, slot.label]));
+  const slotNames = Object.fromEntries(FUNDS_FILE_SLOTS.map(slot => [slot.id, slot.label]));
   // 父级始终从原始分类求和，不累加已包含子级的中间合计。
-  return { months, hasRecords: records.some(record => record.selectedPlans.some(plan => months.includes(plan.month || 'pending'))), rows: rows.map(row => {
-    const sourceSlots = [...new Set(row.categories.map(category => LEDGER_CATEGORIES.includes(category) ? 'schedule' : category))];
+  return { months, hasRecords: records.some(record => record.selectedPlans.some(plan => months.includes(plan.month || 'pending'))), rows: rows.filter(row => row.id !== 'monthly_budget' || uploaded.has('monthly_budget')).map(row => {
+    const sourceSlots = [...new Set(row.categories.map(category => LEDGER_CATEGORIES.includes(category) ? 'schedule' : category))].filter(slot => slot !== 'monthly_budget' || uploaded.has(slot));
     const plans = records.filter(record => row.categories.includes(record.category)).flatMap(record => record.selectedPlans);
     const monthly = Object.fromEntries(months.map(month => [month, []]));
     const dated = [];
@@ -64,7 +65,7 @@ export function buildPaymentTable(records, months, slots) {
       monthly[plan.month || 'pending'].push(plan);
       if (plan.month) dated.push(plan);
     }
-    return { ...row, available: sourceSlots.some(slot => uploaded.has(slot)),
+    return { ...row, categories: row.categories.filter(category => category !== 'monthly_budget' || uploaded.has(category)), available: sourceSlots.some(slot => uploaded.has(slot)),
       missingSources: sourceSlots.filter(slot => !uploaded.has(slot)).map(slot => slotNames[slot]),
       cells: Object.fromEntries(months.map(month => [month, paymentTableTotals(monthly[month])])),
       period: paymentTableTotals(dated) };
