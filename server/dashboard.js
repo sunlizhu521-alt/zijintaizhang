@@ -8,6 +8,7 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const ledgerCategories = new Set(LEDGER_CATEGORIES);
 const normalize = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, '').trim();
 const monthNumber = value => value ? Number(value.slice(0, 4)) * 12 + Number(value.slice(5)) - 1 : null;
+export const isLedgerPayerExcluded = payer => normalize(payer) === '瑞朗德';
 
 function add(a, b) {
   const result = a + b;
@@ -127,6 +128,16 @@ function supplierGroups(records) {
 
 export function buildDashboard(records, issues = [], slots = [], filters = {}) {
   validateFilters(filters);
+  // 仅收窄资金付款台账；文件管理和月度预算核对仍保留完整来源。
+  const excludedRecords = records.filter(record => isLedgerPayerExcluded(record.payer));
+  const excludedKeys = new Set(excludedRecords.map(record => record.key));
+  records = records.filter(record => !excludedKeys.has(record.key));
+  issues = issues.filter(issue => !isLedgerPayerExcluded(issue.payer) && !excludedKeys.has(issue.recordKey) &&
+    !(issue.relatedRecordKeys?.length && issue.relatedRecordKeys.every(key => excludedKeys.has(key))) &&
+    !(!issue.recordKey && issue.slotId && excludedRecords.some(record => issue.slotId === record.slotId &&
+      issue.sourceSheet === record.sourceSheet && issue.sourceRow === record.sourceRow &&
+      (!issue.versionId || issue.versionId === record.versionId))))
+    .map(issue => issue.relatedRecordKeys ? { ...issue, relatedRecordKeys: issue.relatedRecordKeys.filter(key => !excludedKeys.has(key)) } : issue);
   const relevant = records.filter(record => ['supplier', 'payer', 'owner', 'category'].every(name =>
     !filters[name] || normalize(record[name]) === normalize(filters[name])));
   const pending = filters.month === 'pending';

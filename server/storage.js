@@ -1,9 +1,10 @@
 import { reviewIssueCount } from '../shared/issue-level.js';
 import { randomUUID } from 'node:crypto';
 import { ALL_SLOTS, PARSER_VERSION, SLOTS, BUDGET_SLOT } from '../shared/constants.js';
-import { mergeMonthlyBudgets } from './monthly-budget.js';
+import { mergeMonthlyBudgets, budgetFingerprint, budgetTargets } from './monthly-budget.js';
 import { audit, transaction } from './db.js';
 import { resolveProgressPayments } from './payment-progress.js';
+import { isLedgerPayerExcluded } from './dashboard.js';
 
 export function initializeStorage(db) {
   db.exec(`
@@ -31,6 +32,10 @@ export function initializeStorage(db) {
     );
     CREATE TABLE IF NOT EXISTS monthly_budget_versions (
       month TEXT PRIMARY KEY, version_id TEXT NOT NULL REFERENCES file_versions(id)
+    );
+    CREATE TABLE IF NOT EXISTS monthly_budget_decisions (
+      version_id TEXT NOT NULL REFERENCES file_versions(id), row_key TEXT NOT NULL,
+      decision_json TEXT NOT NULL, PRIMARY KEY(version_id,row_key)
     );
   `);
   const insert = db.prepare('INSERT OR IGNORE INTO file_slots(id) VALUES (?)');
@@ -195,17 +200,68 @@ export function budgetMonthVersions(db) {
 }
 function activeBudgetRecords(db) {
   const records = [];
+  const decisions = new Map(db.prepare('SELECT version_id,row_key,decision_json FROM monthly_budget_decisions').all()
+    .map(d => [`${d.version_id}:${d.row_key}`, JSON.parse(d.decision_json)]));
   for (const row of db.prepare(`SELECT v.*,group_concat(m.month) AS active_months,COALESCE(c.parsed_json,v.parsed_json) AS effective_parsed_json
     FROM monthly_budget_versions m JOIN file_versions v ON v.id=m.version_id
     LEFT JOIN file_parse_cache c ON c.version_id=v.id AND c.parser_version=? GROUP BY v.id`).all(PARSER_VERSION)) {
     const original = JSON.parse(row.parsed_json), parsed = JSON.parse(row.effective_parsed_json), months = new Set(row.active_months.split(','));
     records.push(...parsed.records.filter(r => months.has(r.plans[0].month)).map(r => ({ ...r, budgetRowKey: r.key, key: `${row.id}:${r.key}`,
       filename: row.filename, versionId: row.id, budgetOptions: original.budgetOptions || {},
+      manualDecision: decisions.get(`${row.id}:${r.key}`) || null,
       budgetIssues: parsed.issues.filter(i => i.recordKey === r.key).map(i => ({ ...i, recordKey: `${row.id}:${r.key}`, filename: row.filename, versionId: row.id })) })));
   }
   return records;
 }
 export function budgetSourceRevision(db) { return JSON.stringify(listSlots(db).map(s => [s.id, s.revision])); }
+export function budgetDecisionRevision(db) { return JSON.stringify([PARSER_VERSION, ...listSlots(db, [...SLOTS, BUDGET_SLOT]).map(s => [s.id, s.revision])]); }
+export function budgetDecisionContext(db) {
+  return { revision: budgetDecisionRevision(db), candidates: budgetTargets(activeData(db, { includeBudget: false }).records) };
+}
+
+// Decisions are separate from the immutable workbook and apply only to its active month/row.
+export function decideBudget(db, input, event, save = false) {
+  const evaluate = () => {
+    if (!input || typeof input.key !== 'string' || typeof input.revision !== 'string' || !['merge', 'separate', 'auto'].includes(input.mode)
+      || (input.mode === 'merge' && typeof input.targetId !== 'string')) throw fail(400, '请选择有效的预算记录及处理方式。');
+    if (input.revision !== budgetDecisionRevision(db)) throw fail(409, '预算、付款来源或合并结果已变化，请刷新后重新确认。');
+    const budgets = activeBudgetRecords(db), index = budgets.findIndex(b => b.key === input.key);
+    if (index < 0) throw fail(409, '此笔预算已被替换，请刷新后重新确认。');
+    const original = budgets[index], source = activeData(db, { includeBudget: false }).records;
+    if (input.mode === 'merge' && !budgetTargets(source).some(t => t.targetId === input.targetId)) throw fail(409, '所选付款来源已失效，请重新选择。');
+    const previous = original.manualDecision;
+    const decision = input.mode === 'auto' ? null : { mode: input.mode, targetId: input.mode === 'merge' ? input.targetId : null,
+      budgetFingerprint: budgetFingerprint(original), actor: event.actor, updatedAt: new Date().toISOString() };
+    const before = mergeMonthlyBudgets(source, budgets);
+    budgets[index] = { ...original, manualDecision: decision };
+    const after = mergeMonthlyBudgets(source, budgets), row = after.rows.find(r => r.key === input.key);
+    if (input.mode === 'merge' && row.status !== 'matched') throw fail(409, row.message);
+    const totals = records => {
+      const amounts = new Map();
+      for (const record of records.filter(r => !isLedgerPayerExcluded(r.payer))) for (const plan of record.plans) {
+        const month = plan.month || 'pending', current = amounts.has(month) ? amounts.get(month) : 0;
+        if (current !== null && Number.isSafeInteger(plan.amountCents) && !Number.isSafeInteger(current + plan.amountCents)) throw fail(422, '汇总金额超过可安全计算范围。');
+        amounts.set(month, current === null || !Number.isSafeInteger(plan.amountCents) ? null : current + plan.amountCents);
+      }
+      return amounts;
+    };
+    const oldAmounts = totals(before.records), newAmounts = totals(after.records);
+    const impacts = [...new Set([...oldAmounts.keys(), ...newAmounts.keys(), row.month])].sort().map(month => ({ month,
+      beforeCents: oldAmounts.has(month) ? oldAmounts.get(month) : 0, afterCents: newAmounts.has(month) ? newAmounts.get(month) : 0 }))
+      .filter(item => item.beforeCents !== item.afterCents || item.month === row.month);
+    if (save) {
+      if (decision) db.prepare(`INSERT INTO monthly_budget_decisions VALUES (?,?,?) ON CONFLICT(version_id,row_key) DO UPDATE SET decision_json=excluded.decision_json`)
+        .run(original.versionId, original.budgetRowKey, JSON.stringify(decision));
+      else db.prepare('DELETE FROM monthly_budget_decisions WHERE version_id=? AND row_key=?').run(original.versionId, original.budgetRowKey);
+      db.prepare('UPDATE file_slots SET revision=revision+1,updated_at=?,updated_by=? WHERE id=?').run(new Date().toISOString(), event.actor, BUDGET_SLOT.id);
+      audit(db, { ...event, kind: 'operation', action: '确认月度预算合并', target: original.key, outcome: 'success',
+        details: { versionId: original.versionId, month: row.month, supplier: row.supplier, previous, decision, impacts,
+          result: row.status, matches: row.matches } });
+    }
+    return { row, impacts, ...(save ? { saved: true } : {}) };
+  };
+  return save ? transaction(db, evaluate) : evaluate();
+}
 export function previewBudget(db, parsed) {
   return mergeMonthlyBudgets(activeData(db, { includeBudget: false }).records,
     parsed.records.map(r => ({ ...r, budgetOptions: parsed.budgetOptions || {} })));

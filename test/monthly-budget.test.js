@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { parseWorkbook } from '../server/parser.js';
-import { mergeMonthlyBudgets, validateBudgetOptions } from '../server/monthly-budget.js';
+import { mergeMonthlyBudgets, validateBudgetOptions, budgetFingerprint, budgetTargets } from '../server/monthly-budget.js';
 import { activeData, budgetMonthVersions } from '../server/storage.js';
 import { buildDashboard } from '../server/dashboard.js';
 import { refreshParsedVersions } from '../server/refresh-parsed.js';
@@ -56,6 +56,18 @@ test('differences, repeated claims and duplicate rows never silently merge or in
   assert.equal(mergeMonthlyBudgets([row('a')], [budget('x', { summary: '摘要变化' })]).rows[0].status, 'review');
   assert.equal(mergeMonthlyBudgets([row('a')], [budget('x', { supplier: '不同供应商' })]).rows[0].status, 'added');
   assert.equal(mergeMonthlyBudgets([row('a')], [budget('x', { flowCode: 'MDST-DGFK20261201001' })]).rows[0].status, 'review');
+});
+
+test('explicit separate releases automatic duplicate claims, and manual merge retains a previously approved payer correction', () => {
+  const first = budget('x'), second = budget('y');
+  second.manualDecision = { mode: 'separate', budgetFingerprint: budgetFingerprint(second) };
+  assert.deepEqual(mergeMonthlyBudgets([row('a')], [first, second]).rows.map(r => r.status), ['matched', 'added']);
+  const source = row('a', { payer: '待核对' }), corrected = budget('b', { budgetOptions: { payerCorrections: ['b'] } });
+  corrected.manualDecision = { mode: 'merge', targetId: budgetTargets([source])[0].targetId, budgetFingerprint: budgetFingerprint(corrected) };
+  const result = mergeMonthlyBudgets([source], [corrected]);
+  assert.equal(result.rows[0].status, 'matched');
+  assert.equal(result.records[0].payer, corrected.payer);
+  assert.equal(source.payer, '待核对');
 });
 
 test('saved coverage and payer choices survive cache refresh and apply to replaced forecast files', async t => {

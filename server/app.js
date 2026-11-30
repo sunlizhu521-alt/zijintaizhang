@@ -21,7 +21,8 @@ import { runParser } from './parse-job.js';
 import { dashboardExport, logsExport } from './exports.js';
 import { dashboardExportScope, scopedDashboardExport } from './dashboard-export.js';
 import { initializeStorage, fail, requireSlot, listSlots, createDraft, getDraft, activateDraft,
-  listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData, previewBudget, budgetSourceRevision, budgetMonthVersions } from './storage.js';
+  listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData, previewBudget, budgetSourceRevision, budgetMonthVersions,
+  budgetDecisionContext, decideBudget } from './storage.js';
 
 const distDefault = fileURLToPath(new URL('../dist/', import.meta.url));
 function requestEvent(req) {
@@ -138,11 +139,25 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
   api.get('/files', permission('files'), (req, res) => res.json({ slots: listSlots(db, FUNDS_FILE_SLOTS) }));
   api.get('/monthly-budget', permission('files'), (req, res) => {
     const data = activeData(db);
-    res.json({ rows: data.budgetReconciliation, suppressed: data.budgetSuppressed, months: budgetMonthVersions(db) });
+    res.json({ rows: data.budgetReconciliation, suppressed: data.budgetSuppressed, months: budgetMonthVersions(db), ...budgetDecisionContext(db) });
+  });
+  api.post('/monthly-budget/decision-preview', permission('files'), permission('upload'), (req, res) => {
+    res.json(decideBudget(db, req.body, requestEvent(req)));
+  });
+  api.post('/monthly-budget/decision', permission('files'), permission('upload'), (req, res) => {
+    res.json(decideBudget(db, req.body, requestEvent(req), true));
   });
   api.get('/monthly-budget/export', permission('files'), permission('export'), async (req, res) => {
-    const data = activeData(db), buffer = await budgetExport(data);
-    audit(db, { ...requestEvent(req), kind: 'operation', action: '导出月度预算合并明细', outcome: 'success', details: { months: budgetMonthVersions(db), recordCount: data.budgetReconciliation.length } });
+    const status = req.query.status || 'all', supplier = req.query.supplier || '';
+    if (!['all', 'matched', 'added', 'review'].includes(status) || typeof supplier !== 'string' || supplier.length > 250) throw fail(400, '预算筛选条件无效。');
+    const data = activeData(db);
+    data.budgetReconciliation = data.budgetReconciliation.filter(r => (status === 'all' || r.status === status) && r.supplier.includes(supplier.trim()));
+    if (status !== 'all' || supplier.trim()) {
+      const coveredMonths = new Set(data.budgetReconciliation.filter(r => r.coversForecast && r.status !== 'review').map(r => r.month));
+      data.budgetSuppressed = data.budgetSuppressed.filter(r => coveredMonths.has(r.month));
+    }
+    const buffer = await budgetExport(data);
+    audit(db, { ...requestEvent(req), kind: 'operation', action: '导出月度预算合并明细', outcome: 'success', details: { months: budgetMonthVersions(db), status, supplier, recordCount: data.budgetReconciliation.length } });
     excelResponse(res, '月度预算合并明细', buffer);
   });
   api.post('/monthly-budget/preview', permission('files'), permission('upload'), async (req, res) => {
