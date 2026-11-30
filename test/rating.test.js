@@ -173,6 +173,62 @@ test('管理员驳回指定评价人的评分，保留内容和审计记录，�
   const batch = await f.call('/months/2026-11/scores/submit', { entries: [{ ...body, supplierId: id, revision: again.revision, verified: false }] }, 'POST', a);
   assert.equal(batch.scores[0].status, 'submitted'); assert.equal((await f.call('/months/2026-11')).summaries[0].count, 2);
 });
+test('批量驳回按供应商和具体评价人执行，冲突整批回滚，未选评分保留', async t => {
+  const f = await fixture(t), a = await f.user('batch-reject-a'), b = await f.user('batch-reject-b');
+  const ids = [await f.supplier('reject-one'), await f.supplier('reject-two')];
+  await f.call('/months', { month: '2026-11' });
+  for (const id of ids) { await f.assign('2026-11', id, [a.user.id, b.user.id]); await f.submit('2026-11', id, a, 0.5); await f.submit('2026-11', id, b); }
+  const path = '/months/2026-11/scores/reject';
+  const entries = [{ supplierId: ids[0], userId: a.user.id, revision: 1 }, { supplierId: ids[1], userId: b.user.id, revision: 1 }];
+  const before = await f.call('/months/2026-11'), history = await f.call('/history?month=2026-11');
+  const reject = async (body, status = 400, session = f.admin) => {
+    await f.call(path, body, 'POST', session, status);
+    assert.deepEqual(await f.call('/months/2026-11'), before);
+    assert.deepEqual(await f.call('/history?month=2026-11'), history);
+  };
+  await reject({ entries }, 403, a);
+  await reject({ entries, ruleId: 0 }, 409);
+  await reject({ entries: [entries[0], { ...entries[1], revision: 0 }] }, 409);
+  await reject({ entries: [entries[0], { ...entries[1], userId: 'missing' }] }, 409);
+  await reject({ entries: [entries[0], entries[0]] });
+  for (const invalid of [[], {}, [null], [{ supplierId: ids[0] }], Array(501).fill(entries[0])]) await reject({ entries: invalid });
+  const result = await f.call(path, { entries });
+  assert.equal(result.scores.length, 2); assert.ok(result.scores.every(s => s.status === 'rejected' && s.revision === 2));
+  const view = await f.call('/months/2026-11');
+  for (const original of before.scores) {
+    const after = view.scores.find(s => s.supplier_id === original.supplier_id && s.user_id === original.user_id);
+    if (entries.some(e => e.supplierId === original.supplier_id && e.userId === original.user_id)) {
+      assert.deepEqual(after.scores, original.scores); assert.deepEqual(after.notes, original.notes);
+    } else assert.deepEqual(after, original);
+  }
+  assert.deepEqual(view.summaries.find(s => s.supplierId === ids[0]).ratedBy, [b.user.displayName]);
+  assert.deepEqual(view.summaries.find(s => s.supplierId === ids[1]).ratedBy, [a.user.displayName]);
+  assert.equal(view.summaries.find(s => s.supplierId === ids[0]).total, 100);
+  assert.equal(view.summaries.find(s => s.supplierId === ids[1]).total, 53);
+  assert.equal(f.ratingDb.prepare("SELECT count(*) n FROM rating_history WHERE action='驳回评分'").get().n, 2);
+  await f.call(path, { entries }, 'POST', f.admin, 409);
+  assert.deepEqual(await f.call('/months/2026-11'), view);
+  await f.submit('2026-11', ids[0], a, 0, 2);
+  assert.equal((await f.call('/months/2026-11')).summaries.find(s => s.supplierId === ids[0]).ratedBy.length, 2);
+});
+test('已评人仅包含有效提交，季度年度合并已结月人员，不暴露他人个人分数', async t => {
+  const f = await fixture(t), a = await f.user('named-a'), b = await f.user('named-b'), outsider = await f.user('named-other'), id = await f.supplier();
+  await f.call('/months', { month: '2026-10' }); await f.assign('2026-10', id, [a.user.id]);
+  assert.deepEqual((await f.call('/months/2026-10')).summaries[0].ratedBy, []);
+  await f.submit('2026-10', id, a, 0); await f.call('/months/2026-10/close', { revision: 1 });
+  await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id, b.user.id]);
+  await f.submit('2026-11', id, b);
+  await f.call(`/months/2026-11/scores/${id}`, { revision: 0, status: 'draft', scores: f.scores(1), notes: {} }, 'PUT', a);
+  const personal = await f.call('/months/2026-11', null, 'GET', a);
+  assert.deepEqual(personal.summaries[0].ratedBy, [b.user.displayName]);
+  assert.ok(personal.scores.every(s => s.user_id === a.user.id));
+  assert.equal((await f.call('/dashboard?year=2026', null, 'GET', outsider)).monthly.length, 0);
+  let board = await f.call('/dashboard?year=2026');
+  assert.deepEqual(board.periods.find(s => s.period === 'Q4').ratedBy, [a.user.displayName]);
+  await f.call('/months/2026-11/close', { revision: 1, confirmPartial: true, reason: '合成部分评分' });
+  board = await f.call('/dashboard?year=2026');
+  for (const period of ['Q4', 'year']) assert.deepEqual(board.periods.find(s => s.period === period).ratedBy, [a.user.displayName, b.user.displayName]);
+});
 test('暂停或已结月不允许驳回，重开后驳回不改变历史快照', async t => {
   const f = await fixture(t), a = await f.user('reject-closed'), id = await f.supplier();
   await f.call('/months', { month: '2026-11' }); await f.assign('2026-11', id, [a.user.id]);
@@ -180,10 +236,13 @@ test('暂停或已结月不允许驳回，重开后驳回不改变历史快照',
   const path = `/months/2026-11/scores/${id}/raters/${a.user.id}/reject`;
   await f.call('/months/2026-11/pause', { revision: 1 });
   await f.call(path, { revision: 1 }, 'POST', f.admin, 409);
+  const batchPath = '/months/2026-11/scores/reject', batch = { entries: [{ supplierId: id, userId: a.user.id, revision: 1 }] };
+  await f.call(batchPath, batch, 'POST', f.admin, 409);
   await f.call('/months/2026-11/resume', { revision: 2 });
   await f.call('/months/2026-11/close', { revision: 3 });
   const snapshot = f.ratingDb.prepare('SELECT * FROM rating_snapshots').all();
   await f.call(path, { revision: 1 }, 'POST', f.admin, 409);
+  await f.call(batchPath, batch, 'POST', f.admin, 409);
   await f.call('/months/2026-11/reopen', { revision: 4, reason: '合成测试：需要重评' });
   await f.call(path, { revision: 1 });
   assert.deepEqual(f.ratingDb.prepare('SELECT * FROM rating_snapshots').all(), snapshot);

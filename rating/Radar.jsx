@@ -18,7 +18,7 @@ function SupplierRadar({ row }) {
   };
   const polygon = value => items.map((_, i) => point(i, value).join(',')).join(' ');
   return <article className="radar-card" data-supplier-id={row.supplierId}>
-    <h3>{row.name}</h3>
+    <h3>{row.name}</h3><p className="muted">已评人：{(row.ratedBy || []).join('、') || '—'}</p>
     {!available.length ? <div className="empty">当前期间没有可对比的共同评分项目，未评分不按 0 分展示。</div> : <div className="radar-content">
       {items.length >= 3 && <svg viewBox="0 0 520 400" role="img" aria-label={`${row.name}评分雷达：${items.map(item => `${item.name}${scoreText(item.value)}`).join('；')}`}>
         <title>{`${row.name} · 评分内容雷达图`}</title>

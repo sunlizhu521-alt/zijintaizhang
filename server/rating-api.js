@@ -122,16 +122,30 @@ export function createRatingApi(db, { secureCookies = false, publicOrigin = '' }
     history(db, req.user, '撤回评分', month, supplier, row);
     return { ok: true };
   })));
-  api.post('/months/:month/scores/:supplier/raters/:rater/reject', auth.requireAdmin, (req, res) => res.json(transaction(db, () => {
-    const { month, supplier, rater } = req.params;
-    assignment(db, month, supplier, req.user, true);
-    checkRule(monthRow(db, month), req.body.ruleId);
+  function rejectScore(user, month, supplier, rater, body) {
+    assignment(db, month, supplier, user, true);
+    checkRule(monthRow(db, month), body.ruleId);
     const before = decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplier, rater));
     if (!before || before.status !== 'submitted') throw fail('只能驳回已提交的评分', 409);
-    checkRevision(before, req.body.revision);
+    checkRevision(before, body.revision);
     db.prepare("UPDATE rating_scores SET status='rejected',revision=revision+1,updated_at=? WHERE month=? AND supplier_id=? AND user_id=?").run(now(), month, supplier, rater);
-    history(db, req.user, '驳回评分', month, supplier, before);
+    history(db, user, '驳回评分', month, supplier, before);
     return decode(db.prepare('SELECT * FROM rating_scores WHERE month=? AND supplier_id=? AND user_id=?').get(month, supplier, rater));
+  }
+  api.post('/months/:month/scores/:supplier/raters/:rater/reject', auth.requireAdmin, (req, res) => res.json(transaction(db, () => rejectScore(req.user, req.params.month, req.params.supplier, req.params.rater, req.body))));
+  api.post('/months/:month/scores/reject', auth.requireAdmin, (req, res) => res.json(transaction(db, () => {
+    const { entries, ruleId } = req.body;
+    if (!Array.isArray(entries) || !entries.length || entries.length > 500) throw fail('请选择1至500份已提交评分');
+    const seen = new Set();
+    const scores = entries.map((entry, index) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.supplierId !== 'string' || !entry.supplierId || typeof entry.userId !== 'string' || !entry.userId) throw fail('请选择具体供应商和评价人');
+      const key = JSON.stringify([entry.supplierId, entry.userId]);
+      if (seen.has(key)) throw fail('不能重复选择同一份评分');
+      seen.add(key);
+      try { return rejectScore(req.user, req.params.month, entry.supplierId, entry.userId, { revision: entry.revision, ruleId }); }
+      catch (error) { if (error.status) error.message = `第${index + 1}份评分：${error.message}；本次全部未驳回`; throw error; }
+    });
+    return { scores };
   })));
   api.post('/months/:month/pause', auth.requireAdmin, (req, res) => res.json(transaction(db, () => {
     const m = monthRow(db, req.params.month); checkRevision(m, req.body.revision);
