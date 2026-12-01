@@ -76,7 +76,7 @@ function Login({ onLogin, sessionError }) {
   return <div className={authClass}><section className="auth-card"><Brand /><h1>登录{appTitle}</h1><p className="subtitle">{deliveryPage || ordersPage ? '使用资金台账的账号登录，沿用现有操作权限。' : '使用管理员为你创建的账号登录。'}</p><ErrorNotice error={error || sessionError} />{initialized === false ? <Notice>系统尚未初始化。请管理员先在服务器完成首个账号设置，随后刷新本页。</Notice> : initialized == null && !error ? <Loading /> : <form onSubmit={submit} className="form-stack"><label>账号<input required name="username" autoComplete="username" maxLength={64} value={username} onChange={event => setUsername(event.target.value)} autoFocus /></label><label>密码<input type="password" required name="password" autoComplete="current-password" maxLength={PASSWORD_MAX_LENGTH * 2} value={password} onChange={event => setPassword(event.target.value)} /></label><button className="primary login-button" disabled={busy}>{busy ? '正在登录…' : '登录'}</button></form>}<p className="auth-footnote">文件、版本和操作记录在服务器保存。</p></section></div>;
 }
 
-function PasswordForm({ onSaved }) {
+export function PasswordForm({ onSaved }) {
   const [values, setValues] = useState({ currentPassword: '', newPassword: '', repeat: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);

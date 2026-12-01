@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as XLSX from 'xlsx';
+import { parseUdiWorkbook } from '../src/udi-workbook.js';
+import { UDI_SHEETS } from '../shared/udi.js';
+import { appFixture, CHANGED_PASSWORD, USER_PASSWORD } from './helpers.js';
+
+function workbookBytes(bookType, { missingSheet, missingField } = {}) {
+  const workbook = XLSX.utils.book_new();
+  for (const definition of UDI_SHEETS) {
+    if (definition.id === missingSheet) continue;
+    const headers = definition.fields.map(field => field.headers.at(-1));
+    if (definition.id === missingField) headers[1] = '其他列';
+    const barcode = definition.group === 'upc' ? '001234567890' : '（01）00123456789012';
+    const values = definition.group === 'upc'
+      ? [barcode, 'Model-X', 'SKU-X', '报告-X', '注册-X', 123]
+      : ['Model-X', '000ZX', 123, barcode, 'TEST-BASIC'];
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['合成说明区不应进入查询'], ['序号', ...headers, '备注'],
+      [1, ...values, '合成备注不应进入查询'], [2, undefined, '第二条'],
+    ]);
+    const eanColumn = 1 + definition.fields.findIndex(field => field.key === 'ean');
+    sheet[XLSX.utils.encode_cell({ r: 2, c: eanColumn })].z = '0000000000000';
+    sheet['!merges'] = [XLSX.utils.decode_range('B3:B4')];
+    XLSX.utils.book_append_sheet(workbook, sheet, definition.name);
+  }
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['合成无关工作表']]), '其它');
+  return new Uint8Array(XLSX.write(workbook, { type: 'buffer', bookType }));
+}
+
+test('XLS and XLSX retain identifiers, source rows and narrow data fields', () => {
+  for (const type of ['biff8', 'xlsx']) {
+    const rows = parseUdiWorkbook(workbookBytes(type));
+    assert.equal(rows.length, 8);
+    assert.deepEqual(rows[0], { sheet: 1, row: 3, model: 'Model-X', sku: '000ZX', ean: '0000000000123',
+      udi: '（01）00123456789012', basicUdi: 'TEST-BASIC' });
+    assert.deepEqual(rows[1], { sheet: 1, row: 4, model: 'Model-X', sku: '第二条', ean: '', udi: '', basicUdi: '' });
+    assert.equal(rows[6].upc, '001234567890');
+    assert.equal(rows[7].upc, '001234567890');
+  }
+  assert.throws(() => parseUdiWorkbook(workbookBytes('xlsx', { missingSheet: 4 })), /缺少工作表/);
+  assert.throws(() => parseUdiWorkbook(workbookBytes('xlsx', { missingField: 2 })), /SKU.*缺失/);
+  assert.throws(() => parseUdiWorkbook(Uint8Array.from([1, 2, 3])), /有效的/);
+});
+
+test('anonymous lookup and a single authorized editor across replacement and restart', async t => {
+  const app = await appFixture(t, { udiAdminUserId: 'udi-editor-id' });
+  app.db.prepare("UPDATE users SET id = ? WHERE username = 'admin'").run('udi-editor-id');
+  const editor = await app.login();
+  assert.equal(editor.status, 200);
+  const other = await app.newUser(editor, 'regular', ['files', 'upload']);
+  assert.equal((await app.request('/users', { method: 'POST', session: editor,
+    body: { username: 'other-admin', displayName: '孙立柱', password: USER_PASSWORD, isAdmin: true } })).status, 201);
+  const firstLogin = await app.login('other-admin', USER_PASSWORD);
+  const otherAdmin = await app.request('/auth/password', { method: 'POST', session: firstLogin,
+    body: { currentPassword: USER_PASSWORD, newPassword: CHANGED_PASSWORD } });
+  assert.equal(otherAdmin.data.user.isAdmin, true);
+  const rows = parseUdiWorkbook(workbookBytes('xlsx'));
+  const extraRows = Array.from({ length: 57 }, (_, index) => ({ ...rows[0], row: 10 + index, ean: '', udi: '' }));
+  const body = { baseRevision: 0, rows: [...rows, ...extraRows] };
+  const replace = (session, overrides = {}) => app.request('/udi/replace', { method: 'POST', body, session, ...overrides });
+  const lookup = (group, q, page = 1) => app.request(`/udi/lookup?${new URLSearchParams({ group, q, page })}`);
+
+  assert.deepEqual((await app.request('/udi/status')).data, { revision: 0, updatedDate: null });
+  assert.equal((await lookup('udi', '')).status, 400);
+  assert.equal((await replace()).status, 401);
+  assert.equal((await replace(other.session)).status, 403);
+  assert.equal((await replace(otherAdmin)).status, 403);
+  assert.equal((await replace(editor, { csrf: false })).status, 403);
+  assert.equal((await replace(editor, { headers: { Origin: 'https://example.test' } })).status, 403);
+  assert.equal((await app.request('/udi/manage', { session: otherAdmin })).status, 403);
+  assert.equal((await app.request('/udi/manage', { session: editor })).status, 200);
+
+  const first = await replace(editor);
+  assert.equal(first.status, 200);
+  assert.equal(first.data.revision, 1);
+  assert.match(first.data.updatedDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal((await lookup('udi', 'ＭＯＤＥＬ')).data.rows.length, 50);
+  assert.equal((await lookup('udi', 'model', 2)).data.rows.length, 13);
+  assert.equal((await lookup('udi', '0000000000123')).data.total, 3);
+  assert.equal((await lookup('udi', '000000000012')).data.total, 0);
+  assert.equal((await lookup('udi', '(01)00123456789012')).data.total, 3);
+  assert.equal((await lookup('upc', '001234567890')).data.total, 2);
+  assert.equal((await lookup('upc', '1234567890')).data.total, 0);
+  assert.equal((await lookup('upc', '注册-X')).data.total, 1);
+  assert.equal((await lookup('upc', 'TEST-BASIC')).data.total, 0);
+
+  assert.equal((await replace(editor)).status, 409);
+  assert.equal((await replace(editor, { body: { baseRevision: 1, rows: [...rows, rows[0]] } })).status, 422);
+  assert.equal((await replace(editor, { body: { baseRevision: 1, rows: rows.slice(0, 6) } })).status, 422);
+  const invalid = [{ ...rows[0], extra: 'private-synthetic-note' }, ...rows.slice(1)];
+  assert.equal((await replace(editor, { body: { baseRevision: 1, rows: invalid } })).status, 422);
+  assert.equal((await lookup('udi', 'model')).data.total, 63);
+  assert.equal((await replace(editor, { body: { baseRevision: 1, rows } })).data.revision, 2);
+  await app.restart();
+  assert.equal((await lookup('udi', 'model')).data.total, 6);
+  assert.equal((await app.request('/files')).status, 401);
+  assert.equal(app.db.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='更新DUI对照信息'").get().n, 2);
+});

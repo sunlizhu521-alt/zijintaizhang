@@ -21,6 +21,7 @@ module.exports = {
     env: {
       NODE_ENV: 'production', HOST: config.host, PORT: config.port,
       PUBLIC_ORIGIN: config.publicOrigin, TRUST_PROXY: config.trustProxy,
+      UDI_ADMIN_USER_ID: config.udiAdminUserId || '',
       DATA_DIR: path.join(projectRoot, 'shared/data'), RELEASE_SHA: release, TZ: 'Asia/Shanghai',
     },
   }],

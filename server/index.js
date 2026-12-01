@@ -17,7 +17,7 @@ initializeStorage(db);
 await refreshParsedVersions(db);
 const ratingDb = openDatabase(path.join(dataDir, 'gongyingshangpingji.sqlite'));
 const app = createApp({ db, ratingDb, secureCookies: production, publicOrigin: origin,
-  trustProxy: process.env.TRUST_PROXY === 'loopback' ? 'loopback' : false });
+  trustProxy: process.env.TRUST_PROXY === 'loopback' ? 'loopback' : false, udiAdminUserId: process.env.UDI_ADMIN_USER_ID });
 const server = app.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`资金台账：http://127.0.0.1:${port}/zijintaizhang/`));
 server.requestTimeout = 60_000; server.headersTimeout = 15_000;
 const cleanup = setInterval(() => {

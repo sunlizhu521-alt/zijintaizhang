@@ -15,6 +15,8 @@ import { paymentAnalysisExport, oaFlowsExport } from './payment-analysis-export.
 import { createAuth } from './auth.js';
 import { initializePlanner, createPlannerRouter } from './planner.js';
 import { initializeDelivery, createDeliveryRouter } from './delivery.js';
+import { initializeUdi, createUdiRouter } from './udi.js';
+import { UDI_BASE, UDI_TITLE } from '../shared/udi.js';
 import { audit, serializeAudit } from './db.js';
 import { buildDashboard } from './dashboard.js';
 import { runParser } from './parse-job.js';
@@ -75,10 +77,11 @@ function logQuery(db, query, all = false) {
     .all(...params, pageSize, all ? 0 : (page - 1) * pageSize).map(serializeAudit);
   return { items, total, page, pageSize };
 }
-export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault } = {}) {
+export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault, udiAdminUserId } = {}) {
   initializeStorage(db);
   initializePlanner(db);
   initializeDelivery(db);
+  initializeUdi(db);
   const app = express(); app.disable('x-powered-by'); app.set('trust proxy', trustProxy);
   const auth = createAuth(db, { secureCookies });
   app.use(helmet({ contentSecurityPolicy: { directives: {
@@ -113,6 +116,7 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     }
     next();
   });
+  api.use('/udi', createUdiRouter(db, auth, udiAdminUserId));
   api.use(express.json({ limit: '128kb' }));
   api.use((req, res, next) => {
     if (['POST', 'PATCH', 'PUT'].includes(req.method) && !req.is('multipart/form-data') &&
@@ -280,6 +284,13 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     app.get(/^\/gongyingshangjiaofu\/?$/, (req, res) => {
       if (!req.path.endsWith('/')) return res.redirect(308, '/gongyingshangjiaofu/');
       res.set('Cache-Control', 'no-store').type('html').send(deliveryHtml);
+    });
+    const udiHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8')
+      .replace(/<title>[^<]*<\/title>/, `<title>${UDI_TITLE}</title>`)
+      .replace(/(<meta\s+name="description"\s+content=")[^"]*(")/, '$1查询证书对应型号、SKU、EAN、UDI 和 UPC$2');
+    app.get([UDI_BASE, `${UDI_BASE}/`], (req, res) => {
+      if (!req.path.endsWith('/')) return res.redirect(308, `${UDI_BASE}/`);
+      res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(udiHtml);
     });
     app.use(BASE_PATH, express.static(distDir, { index: 'index.html', dotfiles: 'deny', maxAge: 0 }));
     app.get(BASE_PATH, (req, res) => res.redirect(`${BASE_PATH}/`));
