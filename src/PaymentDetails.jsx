@@ -22,6 +22,7 @@ function Evidence({ record, plan }) {
       ['供应商 / 付款主体', `${record.supplier || '—'} / ${record.payer || '—'}`],
       ['类别 / 跟单员', `${CATEGORIES[record.category] || '—'} / ${record.owner || '—'}`],
       ['摘要', record.summary], ['谈判明细', supplierRecordDetails(record).negotiation],
+      ...(record.manualEstimate ? [['预估计入方式', record.manualCalculationMode === 'allowance' ? '预算总额度' : '额外新增预估']] : []),
       ['付款 OA 号', record.flowCode], ['原表申请状态', record.applicationStatus],
       ['申请判定依据', plan.applicationBasis], ['批注申请日期', plan.applicationDates?.join('、')], ['流程状态', record.status],
       ['当前节点', record.currentNode || record.raw?.['当前节点']],

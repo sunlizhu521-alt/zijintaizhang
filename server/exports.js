@@ -2,9 +2,10 @@ import ExcelJS from 'exceljs';
 import { CATEGORIES } from '../shared/constants.js';
 import { isInformationIssue } from '../shared/issue-level.js';
 
-export const manualEstimateColumns = [['来源类型', 'entryType'], ['预估录入人', 'manualUpdatedBy'], ['预估录入日期', 'manualDate'], ['人工预估备注', 'manualNotes', 50]];
+export const manualEstimateColumns = [['来源类型', 'entryType'], ['预估计入方式', 'manualMode'], ['预估录入人', 'manualUpdatedBy'], ['预估录入日期', 'manualDate'], ['人工预估备注', 'manualNotes', 50]];
 export function manualEstimateFields(record) {
   return { entryType: record.manualEstimate ? '手动预估' : '上传文件',
+    manualMode: record.manualEstimate ? (record.manualCalculationMode === 'allowance' ? '预算总额度' : '额外新增预估') : '',
     manualDate: record.manualUpdatedAt && Number.isFinite(Date.parse(record.manualUpdatedAt))
       ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(record.manualUpdatedAt)) : '' };
 }
@@ -103,7 +104,7 @@ export async function dashboardExport(data) {
     { name: '已申请未付口径', value: '谈判付款工作表两类付款逐金额格读取申请批注：有效“申请日期（付款节奏跟进）”或明确申请单已提交表示该批已提交；有效申请日期后附“（批次归属待核对）”仍计该金额格已提交，保留批注原文，不覆盖其他批次。正常付款和三类预估读取原表申请单状态；OA号、节点、OA已备注不作为提交依据。无申请依据、空白或待核对状态计未提交；明确部分提交金额不明、申请依据矛盾或无法定位同批已付金额时列待核对。已申请未付与未提交申请单金额之和等于范围内未付，已付款不重复计入。' },
     { name: '付款明细口径', value: '展示当前筛选范围全部记录，含已付及有效零金额。总金额为所选范围计划金额，包含已付；未申请金额仅为尚未申请且未支付的金额，不包含已付。申请或付款拆分无法确定时保留待核对，不补零。' },
     { name: '月度预算', value: '按月保留预算。有效OA号、供应商、付款主体、月份、金额一致且唯一匹配则合并；无OA时使用供应商、主体、月份、金额、摘要。疑似同笔暂不新增，确定未匹配才补入；人工确认主体修正及预算外付款总额度选择保留在版本中。预算付款时间仅为计划时间。' },
-    { name: '手动预估', value: '同月同类仅保留一份有效人工预估，修改金额覆盖原人工额，不改底表。普通分类追加未付、未提交预估；月度预算补充按综合额度计算，仅剩余额度进入汇总。新文件覆盖同月同类后暂停人工预估，重新确认后生效；撤销不计入。未分配供应商的人工预估不进入供应商Top10。' },
+    { name: '手动预估', value: '同月同类仅保留一份有效人工预估，修改金额覆盖原人工额，不改底表。月度预算补充可选额外新增预估（全额增加，不占用已有综合额度）或预算总额度（扣除预算外付款，仅剩余额度进入汇总）。普通分类沿用付款及额度占用规则。新文件覆盖同月同类后暂停人工预估，重新确认后生效；撤销不计入。未分配供应商的人工预估不进入供应商Top10。' },
     { name: '综合预算金额', value: '综合预算保留上传原表总额。同月正常付款、谈判付款和三类预估中，预算表未列明且可确定的付款占用额度；预算已列明的不占用，疑似同笔先核对。剩余额度=max(预算总额-已占用,0)，超预算=max(已占用-预算总额,0)。汇总只计实际明细加剩余额度，避免重复相加；待核对金额暂不占用，剩余额度需确认。时间待定及剔除主体不占用当月额度。' },
     { name: '正常付款分类与月份', value: '正常付款工作表中预估时间有内容的归为正常付款-未完成对账，按预估时间归月；其余归为正常付款-正常对账表，按应付时间归月。预估时间无有效年份或日期时单列时间待定，不退回应付时间；是否对账原字段保留供核对，不用于本分类。' },
     { name: '月内已付与未付', value: '谈判付款-谈判付款表按金额格批注判定：明确的“付款时间（付款节奏跟进）：日期”或“付款时间：日期”直接代表已付，也保留日期及已付/已支付标记的写法；付款日期优先取明确付款时间，申请日期不代表已付。正常付款-谈判付款表、正常对账表、未完成对账及三类预估按OA号关联当前付款进度整理，状态明确已付款则计已付；唯一OA对应金额不同不否定已付，同号多笔先消歧，剩余记录均已付款则计已付，状态冲突需核对。综合预算剩余额度计未付，付款依据保留在实际明细。未匹配、空状态、未付款、重新申请或匹配冲突均计未付并说明原因；不再按归档状态判断。谈判批注的部分付款或矛盾金额显示待核对。' },

@@ -12,18 +12,24 @@ export function initializeManualEstimates(db) {
     month TEXT NOT NULL, category TEXT NOT NULL, amount_cents INTEGER NOT NULL,
     notes TEXT NOT NULL, active INTEGER NOT NULL, source_fingerprint TEXT NOT NULL,
     revision INTEGER NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    calculation_mode TEXT NOT NULL DEFAULT 'allowance' CHECK(calculation_mode IN ('additional','allowance')),
     PRIMARY KEY(month,category)
   )`);
+  if (!db.prepare('PRAGMA table_info(manual_estimates)').all().some(column => column.name === 'calculation_mode')) {
+    db.exec("ALTER TABLE manual_estimates ADD COLUMN calculation_mode TEXT NOT NULL DEFAULT 'allowance' CHECK(calculation_mode IN ('additional','allowance'))");
+  }
+  db.exec("UPDATE manual_estimates SET calculation_mode='additional' WHERE category<>'monthly_budget' AND calculation_mode<>'additional'");
 }
 
 export const manualRevision = db => db.prepare('SELECT month,category,revision FROM manual_estimates ORDER BY month,category').all();
 export const readManualEstimates = db => db.prepare('SELECT * FROM manual_estimates ORDER BY month DESC,category').all();
 
 export function validateManualInput(input) {
-  if (!input || Object.keys(input).some(key => !['month', 'category', 'amount', 'notes', 'revision', 'mode'].includes(key)) ||
+  if (!input || Object.keys(input).some(key => !['month', 'category', 'amount', 'notes', 'revision', 'mode', 'calculationMode'].includes(key)) ||
     typeof input.month !== 'string' || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(input.month) ||
     typeof input.category !== 'string' || !Object.hasOwn(CATEGORIES, input.category) || typeof input.revision !== 'string' ||
     !['save', 'reconfirm', 'revoke'].includes(input.mode) ||
+    (input.calculationMode !== undefined && !['additional', 'allowance'].includes(input.calculationMode)) ||
     (input.notes !== undefined && (typeof input.notes !== 'string' || input.notes.length > 500))) {
     throw fail('请选择有效月份和分类，备注最多500字。');
   }
@@ -35,7 +41,8 @@ export function validateManualInput(input) {
     if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw fail('金额超过可安全计算范围。');
     amountCents = Number(cents);
   }
-  return { ...input, amountCents, ...(input.notes === undefined ? {} : { notes: input.notes.trim() }) };
+  return { ...input, amountCents, calculationMode: input.category === 'monthly_budget' ? input.calculationMode || 'allowance' : 'additional',
+    ...(input.notes === undefined ? {} : { notes: input.notes.trim() }) };
 }
 
 function categoryOfBudget(row) {
@@ -74,12 +81,13 @@ export function manualSourceContext(source, budgets) {
 export function materializeManualEstimates(stored, context) {
   const records = [], budgets = [], issues = [];
   const rows = stored.map(item => {
-    const conflict = item.category === 'monthly_budget' && context.hasPool(item.month);
+    const calculationMode = item.category === 'monthly_budget' ? item.calculation_mode || 'allowance' : 'additional';
+    const conflict = calculationMode === 'allowance' && context.hasPool(item.month);
     const stale = Boolean(item.active && (conflict || item.source_fingerprint !== context.fingerprint(item.month, item.category)));
     const status = !item.active ? 'revoked' : stale ? 'stale' : 'active';
     const reason = !item.active ? '已撤销，未计入汇总。' : conflict ? '该月已有文件综合预算额度，人工额度暂停计入，不能重复设置。' :
       stale ? '同月同类底表或预算已更新，人工预估暂停计入，请核对后重新确认。' : '';
-    const row = { month: item.month, category: item.category, amountCents: item.amount_cents, notes: item.notes,
+    const row = { month: item.month, category: item.category, amountCents: item.amount_cents, notes: item.notes, calculationMode,
       active: Boolean(item.active), status, updatedAt: item.updated_at, updatedBy: item.updated_by, reason };
     const key = `manual:${item.month}:${item.category}`;
     if (stale) issues.push({ code: 'MANUAL_ESTIMATE_STALE', severity: 'warning', slotId: 'manual_estimate',
@@ -91,11 +99,13 @@ export function materializeManualEstimates(stored, context) {
       amountCents: item.amount_cents, paidCents: 0, remainingCents: item.amount_cents,
       applicationStatus: '未提交', currentNode: '', notes: item.notes, raw: { 来源: '手动预估', 预估月份: item.month,
         分类: CATEGORIES[item.category], 预估金额: item.amount_cents / 100, 录入人: item.updated_by,
-        录入日期: new Date(item.updated_at).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }), 人工备注: item.notes },
+        录入日期: new Date(item.updated_at).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }), 人工备注: item.notes,
+        计算方式: calculationMode === 'allowance' ? '预算总额度' : '额外新增' },
       comments: {}, manualEstimate: true, manualUpdatedAt: item.updated_at, manualUpdatedBy: item.updated_by, manualNotes: item.notes,
+      manualCalculationMode: calculationMode,
       plans: [{ month: item.month, amountCents: item.amount_cents, paidCents: 0, unpaidCents: item.amount_cents,
         paymentDates: [], paymentEvidence: [], paymentBasis: '手动预估，尚未落实为实际付款，计未付。' }] };
-    if (item.category === 'monthly_budget') budgets.push({ ...record, budgetCategory: CATEGORIES.monthly_budget,
+    if (calculationMode === 'allowance') budgets.push({ ...record, budgetCategory: CATEGORIES.monthly_budget,
       budgetPlannedDate: null, budgetOptions: { forecastCoverage: [key] }, budgetIssues: [] });
     else records.push(record);
     return row;
