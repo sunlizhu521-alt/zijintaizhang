@@ -34,7 +34,7 @@ export default function UdiLookup() {
     <header className="udi-heading">
       <div>
         <h1>{UDI_TITLE}</h1>
-        <p>{status.data?.updatedDate ? `数据更新于 ${status.data.updatedDate}` : status.data ? '对照表待更新' : ''}</p>
+        <p>{status.data?.updatedDateTime ? `数据更新于 ${status.data.updatedDateTime}` : status.data ? '对照表待更新' : ''}</p>
       </div>
       <button type="button" onClick={() => { setUpdated(false); setManaging(true); }}>管理文件</button>
     </header>

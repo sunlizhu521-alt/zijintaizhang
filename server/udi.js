@@ -4,7 +4,9 @@ import { fail } from './storage.js';
 import { barcodeKey, lookupKey, UDI_GROUPS, UDI_MAX_ROWS, UDI_MAX_VALUE_LENGTH, UDI_PAGE_SIZE, UDI_SHEETS, UDI_TITLE } from '../shared/udi.js';
 
 const byId = new Map(UDI_SHEETS.map(sheet => [sheet.id, sheet]));
-const beijingDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
+const beijingDateTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+});
 
 export function initializeUdi(db) {
   db.exec(`
@@ -27,7 +29,8 @@ export function initializeUdi(db) {
 
 function snapshot(db) {
   const row = db.prepare('SELECT revision, updated_at FROM udi_lookup_slot WHERE id = 1').get();
-  return { revision: row.revision, updatedDate: row.updated_at ? beijingDate.format(new Date(row.updated_at)) : null };
+  const updatedDateTime = row.updated_at ? beijingDateTime.format(new Date(row.updated_at)) : null;
+  return { revision: row.revision, updatedDate: updatedDateTime?.slice(0, 10) ?? null, updatedDateTime };
 }
 
 function queries(db, { group, q, page: requestedPage }) {

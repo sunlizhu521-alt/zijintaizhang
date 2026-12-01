@@ -73,7 +73,7 @@ test('anonymous lookup and a single authorized editor across replacement and res
   const replace = (session, overrides = {}) => app.request('/udi/replace', { method: 'POST', body, session, ...overrides });
   const lookup = (group, q, page = 1) => app.request(`/udi/lookup?${new URLSearchParams({ group, q, page })}`);
 
-  assert.deepEqual((await app.request('/udi/status')).data, { revision: 0, updatedDate: null });
+  assert.deepEqual((await app.request('/udi/status')).data, { revision: 0, updatedDate: null, updatedDateTime: null });
   assert.equal((await lookup('udi', '')).status, 400);
   assert.equal((await replace()).status, 401);
   assert.equal((await replace(other.session)).status, 403);
@@ -87,6 +87,7 @@ test('anonymous lookup and a single authorized editor across replacement and res
   assert.equal(first.status, 200);
   assert.equal(first.data.revision, 1);
   assert.match(first.data.updatedDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(first.data.updatedDateTime, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   assert.equal((await lookup('udi', 'ＭＯＤＥＬ')).data.rows.length, 50);
   assert.equal((await lookup('udi', 'model', 2)).data.rows.length, 13);
   assert.equal((await lookup('udi', '0000000000123')).data.total, 3);
@@ -110,8 +111,12 @@ test('anonymous lookup and a single authorized editor across replacement and res
   assert.equal((await replace(editor, { body: { baseRevision: 1, rows: invalid } })).status, 422);
   assert.equal((await lookup('udi', 'model')).data.total, 63);
   assert.equal((await replace(editor, { body: { baseRevision: 1, rows } })).data.revision, 2);
+  app.db.prepare('UPDATE udi_lookup_slot SET updated_at = ? WHERE id = 1').run('2026-11-30T16:02:03.444Z');
   await app.restart();
   assert.equal((await lookup('udi', 'model')).data.total, 6);
+  assert.deepEqual((await app.request('/udi/status')).data, {
+    revision: 2, updatedDate: '2026-12-01', updatedDateTime: '2026-12-01 00:02:03',
+  });
   assert.equal((await app.request('/files')).status, 401);
   assert.equal(app.db.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='更新UDI对照信息'").get().n, 2);
 });
