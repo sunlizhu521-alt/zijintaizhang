@@ -127,6 +127,28 @@ export function mergeMonthlyBudgets(sourceRecords, budgets) {
       if (!Number.isSafeInteger(entry.plan.amountCents) || entry.plan.amountCents < 0) return classified('review', '金额未知、无效或为负数，核对后再占用额度。');
       return classified('occupied', '本月付款未在月度预算明细中列明，按计划总金额占用额度（含已付）。');
     });
+    for (const item of details) item.canDeduct = !blocked && item.status === 'review' &&
+      Number.isSafeInteger(item.amountCents) && item.amountCents >= 0;
+    // Manual choices bind to the exact budget and source version; replacement never silently reuses them.
+    for (const decision of pool.usageDecisions || []) {
+      let item = details.find(detail => detail.targetId === decision.targetId);
+      const valid = decision.budgetFingerprint === budgetFingerprint(pool) && !blocked && item &&
+        (item.canDeduct || item.status === 'occupied');
+      if (!item) {
+        item = { ...decision.target, targetId: decision.targetId, status: 'review',
+          reason: '原付款来源已变化，旧手动扣除不再生效，请撤销后重新选择。' };
+        details.push(item);
+      }
+      item.manualDeduction = decision;
+      item.canDeduct = false;
+      item.deductionStale = !valid;
+      if (valid) {
+        item.status = 'occupied';
+        item.reason = `人工确认从综合预算扣除：${decision.reason}`;
+      } else {
+        item.reason += ' 原手动扣除已失效，未额外扣除额度。';
+      }
+    }
     const occupiedCents = details.filter(item => item.status === 'occupied').reduce((sum, item) => {
       if (!Number.isSafeInteger(sum + item.amountCents)) throw Object.assign(new Error('预算占用金额超过可安全计算范围。'), { status: 422 });
       return sum + item.amountCents;
@@ -134,15 +156,16 @@ export function mergeMonthlyBudgets(sourceRecords, budgets) {
     const validBudget = Number.isSafeInteger(pool.amountCents) && pool.amountCents >= 0;
     const remainingCents = validBudget ? Math.max(0, pool.amountCents - occupiedCents) : null;
     const overrunCents = validBudget ? Math.max(0, occupiedCents - pool.amountCents) : null;
-    const reviewCount = details.filter(item => item.status === 'review').length + (blocked ? 1 : 0);
-    pool.budgetUsage = { budgetCents: pool.amountCents, occupiedCents, remainingCents, overrunCents, reviewCount, details };
+    const manualCents = details.filter(item => item.manualDeduction && !item.deductionStale).reduce((sum, item) => sum + item.amountCents, 0);
+    const reviewCount = details.filter(item => item.status === 'review' || item.deductionStale).length + (blocked ? 1 : 0);
+    pool.budgetUsage = { budgetCents: pool.amountCents, occupiedCents, manualCents, remainingCents, overrunCents, reviewCount, details };
     if (blocked || reviewCount) issues.push({ code: 'BUDGET_USAGE_REVIEW', severity: 'warning', slotId: BUDGET_SLOT.id,
       payer: pool.payer, sourceSheet: pool.sourceSheet, sourceRow: pool.sourceRow, filename: pool.filename,
-      recordKey: pool.key, relatedRecordKeys: [...new Set(details.filter(item => item.status === 'review').map(item => item.key))],
+      recordKey: pool.key, relatedRecordKeys: [...new Set(details.filter(item => item.status === 'review' || item.deductionStale).map(item => item.key))],
       message: blocked || `${pool.month} 有 ${reviewCount} 笔付款是否占用综合预算待核对；暂未扣除，剩余额度需确认。` });
     if (blocked || isLedgerPayerExcluded(pool.payer)) continue;
     const combined = records.find(record => record.key === pool.key);
-    const explanation = `综合预算原额：${pool.amountCents / 100}元；预算外已占用：${occupiedCents / 100}元；剩余额度：${remainingCents / 100}元；超预算：${overrunCents / 100}元。付款明细保留，仅剩余额度补入汇总。${reviewCount ? '待核对金额暂未占用，剩余额度需确认。' : ''}`;
+    const explanation = `综合预算原额：${pool.amountCents / 100}元；预算外已占用：${occupiedCents / 100}元（其中手动扣除：${manualCents / 100}元）；剩余额度：${remainingCents / 100}元；超预算：${overrunCents / 100}元。付款明细保留，仅剩余额度补入汇总。${reviewCount ? '待核对金额暂未占用，剩余额度需确认。' : ''}`;
     combined.budgetUsage = pool.budgetUsage;
     combined.notes = [combined.notes, explanation].filter(Boolean).join('\n');
     combined.plans = combined.plans.map(plan => ({ ...plan, amountCents: remainingCents, paidCents: 0, unpaidCents: remainingCents, paymentBasis: explanation }));

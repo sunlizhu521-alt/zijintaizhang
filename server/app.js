@@ -22,7 +22,7 @@ import { dashboardExport, logsExport } from './exports.js';
 import { dashboardExportScope, scopedDashboardExport } from './dashboard-export.js';
 import { initializeStorage, fail, requireSlot, listSlots, createDraft, getDraft, activateDraft,
   listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData, previewBudget, budgetSourceRevision, budgetMonthVersions,
-  budgetDecisionContext, decideBudget } from './storage.js';
+  budgetDecisionContext, decideBudget, decideBudgetUsage } from './storage.js';
 
 const distDefault = fileURLToPath(new URL('../dist/', import.meta.url));
 function requestEvent(req) {
@@ -146,6 +146,12 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
   });
   api.post('/monthly-budget/decision', permission('files'), permission('upload'), (req, res) => {
     res.json(decideBudget(db, req.body, requestEvent(req), true));
+  });
+  api.post('/monthly-budget/usage-decision-preview', permission('files'), permission('upload'), (req, res) => {
+    res.json(decideBudgetUsage(db, req.body, requestEvent(req)));
+  });
+  api.post('/monthly-budget/usage-decision', permission('files'), permission('upload'), (req, res) => {
+    res.json(decideBudgetUsage(db, req.body, requestEvent(req), true));
   });
   api.get('/monthly-budget/export', permission('files'), permission('export'), async (req, res) => {
     const status = req.query.status || 'all', supplier = req.query.supplier || '';

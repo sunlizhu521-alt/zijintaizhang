@@ -240,6 +240,29 @@ test('manual merge does not treat an unselected identical forecast candidate as 
   assert.deepEqual(result.records.find(r => r.key === 'normal').plans, normal.plans);
   assert.deepEqual(result.records.find(r => r.key === 'forecast').plans, forecast.plans);
   assert.equal(result.records.find(r => r.key === 'all').plans[0].amountCents, 200000000);
+  const detail = usage.details.find(r => r.key === 'forecast');
+  assert.equal(detail.canDeduct, true);
+  assert.equal(usage.details.find(r => r.key === 'normal').canDeduct, false);
+  const deduction = { targetId: detail.targetId, budgetFingerprint: budgetFingerprint(pool),
+    reason: '保留预估明细，从综合预算扣除', actor: 'admin', updatedAt: '2026-12-01T01:00:00Z', target: detail };
+  const deductedPool = { ...pool, usageDecisions: [deduction] };
+  const deducted = mergeMonthlyBudgets([normal, forecast], [listed, deductedPool]);
+  const deductedUsage = deducted.rows.find(r => r.key === 'all').budgetUsage;
+  assert.deepEqual([deductedUsage.occupiedCents, deductedUsage.manualCents, deductedUsage.remainingCents, deductedUsage.reviewCount],
+    [1489200, 1489200, 198510800, 0]);
+  assert.equal(deductedUsage.details.find(r => r.key === 'forecast').manualDeduction.reason, deduction.reason);
+  assert.equal(deducted.records.flatMap(r => r.plans).reduce((sum, p) => sum + p.amountCents, 0), 201489200);
+  assert.deepEqual(deducted.records.find(r => r.key === 'forecast').plans, forecast.plans);
+  assert.deepEqual({ normal, forecast, listed, pool }, before);
+
+  const replaced = mergeMonthlyBudgets([normal, { ...forecast, versionId: 'new-source' }], [listed, deductedPool]);
+  const staleUsage = replaced.rows.find(r => r.key === 'all').budgetUsage;
+  assert.equal(staleUsage.manualCents, 0); assert.equal(staleUsage.remainingCents, 200000000);
+  assert.equal(staleUsage.details.filter(r => r.deductionStale).length, 1);
+  assert.equal(staleUsage.details.find(r => r.deductionStale).manualDeduction.targetId, detail.targetId);
+  const changedPool = { ...deductedPool, amountCents: 300000000, plans: [{ month: '2026-12', amountCents: 300000000 }] };
+  assert.equal(mergeMonthlyBudgets([normal, forecast], [listed, changedPool]).rows.find(r => r.key === 'all').budgetUsage.manualCents, 0);
+  assert.equal(mergeMonthlyBudgets([normal, forecast], [listed, pool]).rows.find(r => r.key === 'all').budgetUsage.remainingCents, 200000000);
 });
 
 test('multiple allowances in one month and a manually merged allowance require review instead of guessing allocation', () => {

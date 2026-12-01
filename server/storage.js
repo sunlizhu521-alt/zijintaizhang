@@ -37,6 +37,11 @@ export function initializeStorage(db) {
       version_id TEXT NOT NULL REFERENCES file_versions(id), row_key TEXT NOT NULL,
       decision_json TEXT NOT NULL, PRIMARY KEY(version_id,row_key)
     );
+    CREATE TABLE IF NOT EXISTS monthly_budget_usage_decisions (
+      version_id TEXT NOT NULL REFERENCES file_versions(id), row_key TEXT NOT NULL,
+      target_id TEXT NOT NULL, decision_json TEXT NOT NULL,
+      PRIMARY KEY(version_id,row_key,target_id)
+    );
   `);
   const insert = db.prepare('INSERT OR IGNORE INTO file_slots(id) VALUES (?)');
   ALL_SLOTS.forEach(s => insert.run(s.id));
@@ -202,6 +207,12 @@ function activeBudgetRecords(db) {
   const records = [];
   const decisions = new Map(db.prepare('SELECT version_id,row_key,decision_json FROM monthly_budget_decisions').all()
     .map(d => [`${d.version_id}:${d.row_key}`, JSON.parse(d.decision_json)]));
+  const usageDecisions = new Map();
+  for (const d of db.prepare('SELECT version_id,row_key,decision_json FROM monthly_budget_usage_decisions').all()) {
+    const key = `${d.version_id}:${d.row_key}`;
+    if (!usageDecisions.has(key)) usageDecisions.set(key, []);
+    usageDecisions.get(key).push(JSON.parse(d.decision_json));
+  }
   for (const row of db.prepare(`SELECT v.*,group_concat(m.month) AS active_months,COALESCE(c.parsed_json,v.parsed_json) AS effective_parsed_json
     FROM monthly_budget_versions m JOIN file_versions v ON v.id=m.version_id
     LEFT JOIN file_parse_cache c ON c.version_id=v.id AND c.parser_version=? GROUP BY v.id`).all(PARSER_VERSION)) {
@@ -209,6 +220,7 @@ function activeBudgetRecords(db) {
     records.push(...parsed.records.filter(r => months.has(r.plans[0].month)).map(r => ({ ...r, budgetRowKey: r.key, key: `${row.id}:${r.key}`,
       filename: row.filename, versionId: row.id, budgetOptions: original.budgetOptions || {},
       manualDecision: decisions.get(`${row.id}:${r.key}`) || null,
+      usageDecisions: usageDecisions.get(`${row.id}:${r.key}`) || [],
       budgetIssues: parsed.issues.filter(i => i.recordKey === r.key).map(i => ({ ...i, recordKey: `${row.id}:${r.key}`, filename: row.filename, versionId: row.id })) })));
   }
   return records;
@@ -217,6 +229,22 @@ export function budgetSourceRevision(db) { return JSON.stringify(listSlots(db).m
 export function budgetDecisionRevision(db) { return JSON.stringify([PARSER_VERSION, ...listSlots(db, [...SLOTS, BUDGET_SLOT]).map(s => [s.id, s.revision])]); }
 export function budgetDecisionContext(db) {
   return { revision: budgetDecisionRevision(db), candidates: budgetTargets(activeData(db, { includeBudget: false }).records) };
+}
+
+function budgetImpacts(before, after, scopeMonth) {
+  const totals = records => {
+    const amounts = new Map();
+    for (const record of records.filter(r => !isLedgerPayerExcluded(r.payer))) for (const plan of record.plans) {
+      const month = plan.month || 'pending', current = amounts.has(month) ? amounts.get(month) : 0;
+      if (current !== null && Number.isSafeInteger(plan.amountCents) && !Number.isSafeInteger(current + plan.amountCents)) throw fail(422, '汇总金额超过可安全计算范围。');
+      amounts.set(month, current === null || !Number.isSafeInteger(plan.amountCents) ? null : current + plan.amountCents);
+    }
+    return amounts;
+  };
+  const oldAmounts = totals(before), newAmounts = totals(after);
+  return [...new Set([...oldAmounts.keys(), ...newAmounts.keys(), scopeMonth])].sort().map(month => ({ month,
+    beforeCents: oldAmounts.has(month) ? oldAmounts.get(month) : 0, afterCents: newAmounts.has(month) ? newAmounts.get(month) : 0 }))
+    .filter(item => item.beforeCents !== item.afterCents || item.month === scopeMonth);
 }
 
 // Decisions are separate from the immutable workbook and apply only to its active month/row.
@@ -236,19 +264,7 @@ export function decideBudget(db, input, event, save = false) {
     budgets[index] = { ...original, manualDecision: decision };
     const after = mergeMonthlyBudgets(source, budgets), row = after.rows.find(r => r.key === input.key);
     if (input.mode === 'merge' && row.status !== 'matched') throw fail(409, row.message);
-    const totals = records => {
-      const amounts = new Map();
-      for (const record of records.filter(r => !isLedgerPayerExcluded(r.payer))) for (const plan of record.plans) {
-        const month = plan.month || 'pending', current = amounts.has(month) ? amounts.get(month) : 0;
-        if (current !== null && Number.isSafeInteger(plan.amountCents) && !Number.isSafeInteger(current + plan.amountCents)) throw fail(422, '汇总金额超过可安全计算范围。');
-        amounts.set(month, current === null || !Number.isSafeInteger(plan.amountCents) ? null : current + plan.amountCents);
-      }
-      return amounts;
-    };
-    const oldAmounts = totals(before.records), newAmounts = totals(after.records);
-    const impacts = [...new Set([...oldAmounts.keys(), ...newAmounts.keys(), row.month])].sort().map(month => ({ month,
-      beforeCents: oldAmounts.has(month) ? oldAmounts.get(month) : 0, afterCents: newAmounts.has(month) ? newAmounts.get(month) : 0 }))
-      .filter(item => item.beforeCents !== item.afterCents || item.month === row.month);
+    const impacts = budgetImpacts(before.records, after.records, row.month);
     if (save) {
       if (decision) db.prepare(`INSERT INTO monthly_budget_decisions VALUES (?,?,?) ON CONFLICT(version_id,row_key) DO UPDATE SET decision_json=excluded.decision_json`)
         .run(original.versionId, original.budgetRowKey, JSON.stringify(decision));
@@ -259,6 +275,44 @@ export function decideBudget(db, input, event, save = false) {
           result: row.status, matches: row.matches } });
     }
     return { row, impacts, ...(save ? { saved: true } : {}) };
+  };
+  return save ? transaction(db, evaluate) : evaluate();
+}
+
+export function decideBudgetUsage(db, input, event, save = false) {
+  const evaluate = () => {
+    if (!input || Object.keys(input).some(key => !['key', 'revision', 'targetId', 'mode', 'reason'].includes(key))
+      || typeof input.key !== 'string' || typeof input.revision !== 'string' || typeof input.targetId !== 'string'
+      || !['deduct', 'auto'].includes(input.mode) || (input.reason !== undefined && typeof input.reason !== 'string')
+      || (input.reason?.length || 0) > 500 || (input.mode === 'deduct' && !input.reason?.trim())) throw fail(400, '请选择付款明细并填写扣除原因（最多500字）。');
+    if (input.revision !== budgetDecisionRevision(db)) throw fail(409, '预算、付款来源或扣除结果已变化，请刷新后重新确认。');
+    const budgets = activeBudgetRecords(db), index = budgets.findIndex(row => row.key === input.key);
+    if (index < 0) throw fail(409, '此笔预算已被替换，请刷新后重新确认。');
+    const original = budgets[index], source = activeData(db, { includeBudget: false }).records;
+    const before = mergeMonthlyBudgets(source, budgets), beforeRow = before.rows.find(row => row.key === input.key);
+    const detail = beforeRow.budgetUsage?.details.find(item => item.targetId === input.targetId);
+    const previous = original.usageDecisions.find(item => item.targetId === input.targetId);
+    if (input.mode === 'deduct' && (!detail?.canDeduct || previous)) throw fail(409, '此明细不能手动扣除，可能已占用、已列入预算或来源已变化，请刷新核对。');
+    if (input.mode === 'auto' && !previous) throw fail(409, '该明细没有可撤销的手动扣除，请刷新核对。');
+    const decision = input.mode === 'auto' ? null : {
+      targetId: input.targetId, budgetFingerprint: budgetFingerprint(original), reason: input.reason.trim(),
+      actor: event.actor, updatedAt: new Date().toISOString(),
+      target: Object.fromEntries(['targetId', 'key', 'supplier', 'payer', 'summary', 'flowCode', 'month', 'amountCents', 'location', 'category'].map(key => [key, detail[key]])),
+    };
+    budgets[index] = { ...original, usageDecisions: [...original.usageDecisions.filter(item => item.targetId !== input.targetId), ...(decision ? [decision] : [])] };
+    const after = mergeMonthlyBudgets(source, budgets), row = after.rows.find(item => item.key === input.key);
+    const afterDetail = row.budgetUsage?.details.find(item => item.targetId === input.targetId);
+    if (decision && (!afterDetail?.manualDeduction || afterDetail.deductionStale || afterDetail.status !== 'occupied')) throw fail(409, '此明细扣除条件已变化，请刷新核对。');
+    const impacts = budgetImpacts(before.records, after.records, row.month);
+    if (save) {
+      if (decision) db.prepare(`INSERT INTO monthly_budget_usage_decisions VALUES (?,?,?,?) ON CONFLICT(version_id,row_key,target_id) DO UPDATE SET decision_json=excluded.decision_json`)
+        .run(original.versionId, original.budgetRowKey, input.targetId, JSON.stringify(decision));
+      else db.prepare('DELETE FROM monthly_budget_usage_decisions WHERE version_id=? AND row_key=? AND target_id=?').run(original.versionId, original.budgetRowKey, input.targetId);
+      db.prepare('UPDATE file_slots SET revision=revision+1,updated_at=?,updated_by=? WHERE id=?').run(new Date().toISOString(), event.actor, BUDGET_SLOT.id);
+      audit(db, { ...event, kind: 'operation', action: decision ? '手动扣除综合预算额度' : '撤销综合预算手动扣除', target: original.key, outcome: 'success',
+        details: { versionId: original.versionId, month: row.month, reason: input.reason?.trim() || '', previous, decision, impacts } });
+    }
+    return { row, beforeUsage: beforeRow.budgetUsage || null, afterUsage: row.budgetUsage || null, impacts, ...(save ? { saved: true } : {}) };
   };
   return save ? transaction(db, evaluate) : evaluate();
 }
