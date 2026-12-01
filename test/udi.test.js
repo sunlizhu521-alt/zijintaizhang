@@ -103,6 +103,18 @@ test('anonymous lookup and a single authorized editor across replacement and res
   assert.equal((await lookup('upc', 'Testbrand')).data.total, 0);
   assert.equal((await lookup('upc', 'TEST-BASIC')).data.total, 0);
   assert.deepEqual((await lookup('upc', '合成产品')).data.rows[0], rows[6]);
+  const filtered = (options) => app.request('/udi/lookup', { method: 'POST', body: { group: 'udi', q: 'model', ...options } });
+  const choices = await filtered({ facet: 'sku', filters: { sourceSheet: ['1'], sku: ['第二条'] } });
+  assert.deepEqual(choices.data.choices, [{ value: '000ZX', count: 58 }, { value: '第二条', count: 1 }]);
+  const combined = await filtered({ page: '2', filters: { sourceSheet: ['1'], ean: [''] } });
+  assert.deepEqual({ total: combined.data.total, page: combined.data.page, visible: combined.data.rows.length },
+    { total: 58, page: 2, visible: 8 });
+  assert.equal((await filtered({ filters: { sku: [] } })).data.total, 0);
+  assert.equal((await filtered({ filters: { ean: ['0000000000123'] } })).data.total, 3);
+  const sorted = await filtered({ sort: { key: 'sku', direction: 'desc' } });
+  assert.equal(sorted.data.rows[0].sku, '第二条');
+  assert.equal((await filtered({ filters: { requesterDate: [''] } })).status, 400);
+  assert.equal((await filtered({ sort: { key: 'sku', direction: 'invalid' } })).status, 400);
 
   assert.equal((await replace(editor)).status, 409);
   assert.equal((await replace(editor, { body: { baseRevision: 1, rows: [...rows, rows[0]] } })).status, 422);

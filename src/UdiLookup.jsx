@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { UDI_GROUPS, UDI_MAX_VALUE_LENGTH, UDI_MAX_WORKBOOK_BYTES, UDI_SHEETS, UDI_TITLE } from '../shared/udi.js';
-import { api, queryString, setCsrfToken, useResource } from './api.js';
+import { api, setCsrfToken, useResource } from './api.js';
 import { PasswordForm } from './App.jsx';
 import { Empty, ErrorNotice, Loading, Modal, Notice, Pager } from './components.jsx';
+import UdiColumnFilter, { FilterIcon } from './UdiColumnFilter.jsx';
 import './udi-lookup.css';
 
 const descriptions = {
@@ -16,18 +17,37 @@ export default function UdiLookup() {
   const [search, setSearch] = useState(null);
   const [refresh, setRefresh] = useState(0);
   const [managing, setManaging] = useState(false);
+  const [filterMenu, setFilterMenu] = useState(null);
   const [updated, setUpdated] = useState(false);
   const status = useResource('/udi/status', refresh);
-  const results = useResource(search ? `/udi/lookup?${queryString(search)}` : null, refresh);
+  const results = useResource(search ? '/udi/lookup' : null, refresh, search);
   const fields = UDI_GROUPS[group].fields;
   const showSource = group === 'udi';
+  const columns = showSource ? [...fields, { key: 'sourceSheet', label: '来源工作表' }] : fields;
+  const hasFilters = search && (Object.keys(search.filters).length > 0 || search.sort);
 
   function submit(event) {
     event.preventDefault();
     if (input.trim()) {
-      setSearch({ group, q: input.trim(), page: 1 });
+      setSearch({ group, q: input.trim(), page: '1', filters: {}, sort: null });
       setRefresh(previous => previous + 1);
     }
+  }
+
+  function openFilter(column, element) {
+    const { left, bottom } = element.getBoundingClientRect();
+    setFilterMenu({ column, anchor: { left, bottom },
+      request: { group, q: search.q, filters: search.filters, facet: column.key } });
+  }
+
+  function changeFilter(key, values, clearSort = false) {
+    setSearch(previous => {
+      const filters = { ...previous.filters };
+      if (values === null) delete filters[key];
+      else filters[key] = values;
+      return { ...previous, filters, page: '1', sort: clearSort && previous.sort?.key === key ? null : previous.sort };
+    });
+    setFilterMenu(null);
   }
 
   return <main className="udi-page">
@@ -57,9 +77,35 @@ export default function UdiLookup() {
       </form>
       {search && <section className="udi-results" aria-label="查询结果" aria-busy={results.loading}>
         {results.loading ? <Loading /> : results.error ? <ErrorNotice error={results.error} /> :
-          results.data && (results.data.rows.length ? <>
+          results.data && (results.data.rows.length || hasFilters ? <>
+            <div className="udi-result-controls">
+              <label className="udi-mobile-filter">按列筛选
+                <select value="" onChange={event => {
+                  const column = columns.find(field => field.key === event.target.value);
+                  if (column) openFilter(column, event.currentTarget);
+                }}>
+                  <option value="" disabled>选择列</option>
+                  {columns.map(column => <option key={column.key} value={column.key}>
+                    {column.label}{(Object.hasOwn(search.filters, column.key) || search.sort?.key === column.key) ? ' · 已设置' : ''}
+                  </option>)}
+                </select>
+              </label>
+              {hasFilters && <button type="button" onClick={() => setSearch(previous => ({ ...previous, filters: {}, sort: null, page: '1' }))}>清除筛选和排序</button>}
+            </div>
             <div className="table-wrap"><table className={showSource ? undefined : 'udi-upc-table'} role="table" aria-label={UDI_GROUPS[group].label}>
-              <thead role="rowgroup"><tr role="row">{fields.map(field => <th key={field.key} scope="col">{field.label}</th>)}{showSource && <th scope="col">来源工作表</th>}</tr></thead>
+              <thead role="rowgroup"><tr role="row">{columns.map(column => {
+                const sorted = search.sort?.key === column.key ? search.sort.direction : null;
+                const filtered = Object.hasOwn(search.filters, column.key);
+                return <th key={column.key} scope="col" aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}>
+                  <div className="udi-filter-header"><span>{column.label}</span>
+                    <button type="button" className={filtered || sorted ? 'is-active' : undefined}
+                      aria-label={`筛选 ${column.label}`} aria-haspopup="dialog"
+                      aria-expanded={filterMenu?.column.key === column.key} onClick={event => openFilter(column, event.currentTarget)}>
+                      {sorted && !filtered ? <span aria-hidden="true">{sorted === 'asc' ? '↑' : '↓'}</span> : <FilterIcon active={filtered} />}
+                    </button>
+                  </div>
+                </th>;
+              })}</tr></thead>
               <tbody role="rowgroup">{results.data.rows.map(record => <tr role="row" key={`${record.sheet}:${record.row}`}>
                 {fields.map(field => <td role="cell" key={field.key}>
                   <span className="udi-field-label" aria-hidden="true">{field.label}</span>
@@ -70,11 +116,21 @@ export default function UdiLookup() {
                 </td>}
               </tr>)}</tbody>
             </table></div>
-            <Pager page={results.data.page} size={results.data.pageSize} total={results.data.total}
-              onChange={page => setSearch(previous => ({ ...previous, page }))} />
+            {results.data.total ? <Pager page={results.data.page} size={results.data.pageSize} total={results.data.total}
+              onChange={page => setSearch(previous => ({ ...previous, page: String(page) }))} />
+              : <Empty title="没有符合筛选条件的记录">可调整列筛选，或清除筛选和排序。</Empty>}
           </> : <Empty title="未查到匹配记录">请核对关键词，或切换查询类型。</Empty>)}
       </section>}
     </section>
+    {filterMenu && <UdiColumnFilter {...filterMenu} selected={search.filters[filterMenu.column.key]}
+      sorted={search.sort?.key === filterMenu.column.key} onClose={() => setFilterMenu(null)}
+      onApply={values => changeFilter(filterMenu.column.key, values)}
+      onClear={() => changeFilter(filterMenu.column.key, null, true)}
+      onSort={direction => {
+        const key = filterMenu.column.key;
+        setSearch(previous => ({ ...previous, sort: { key, direction }, page: '1' }));
+        setFilterMenu(null);
+      }} />}
     {managing && <Modal title="管理对照表" onClose={() => setManaging(false)}>
       <UdiManagement onUpdated={() => {
         setManaging(false);

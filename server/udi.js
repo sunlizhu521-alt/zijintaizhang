@@ -33,7 +33,7 @@ function snapshot(db) {
   return { revision: row.revision, updatedDate: updatedDateTime?.slice(0, 10) ?? null, updatedDateTime };
 }
 
-function queries(db, { group, q, page: requestedPage }) {
+function queries(db, { group, q, page: requestedPage, filters = {}, sort = null, facet } = {}) {
   if (typeof group !== 'string' || !Object.hasOwn(UDI_GROUPS, group) || typeof q !== 'string' || q.length > UDI_MAX_VALUE_LENGTH ||
       (requestedPage !== undefined && (typeof requestedPage !== 'string' || !/^[1-9]\d{0,3}$/.test(requestedPage)))) {
     throw fail(400, '查询条件无效。');
@@ -42,16 +42,41 @@ function queries(db, { group, q, page: requestedPage }) {
   if (!text) throw fail(400, '请输入型号、SKU 或条码。');
   const code = barcodeKey(q);
   const [firstSheet, lastSheet] = group === 'upc' ? [4, 4] : [1, 3];
-  const match = `
+  const fields = UDI_GROUPS[group].fields;
+  const keys = new Set(fields.map(field => field.key));
+  if (group === 'udi') keys.add('sourceSheet');
+  const valueSql = key => key === 'sourceSheet' ? 'CAST(sheet AS TEXT)' : `COALESCE(json_extract(data_json, '$.${key}'), '')`;
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters) ||
+      (facet !== undefined && !keys.has(facet)) ||
+      (sort !== null && (!keys.has(sort.key) || !['asc', 'desc'].includes(sort.direction)))) {
+    throw fail(400, '列筛选或排序条件无效。');
+  }
+  let match = `
     WHERE sheet BETWEEN ? AND ? AND (
       EXISTS (SELECT 1 FROM json_each(text_keys_json) WHERE value = ? OR (? AND instr(value, ?) > 0)) OR
       EXISTS (SELECT 1 FROM json_each(code_keys_json) WHERE value = ?)
     )`;
   const params = [firstSheet, lastSheet, text, text.length >= 3 ? 1 : 0, text, code];
+  for (const [key, values] of Object.entries(filters)) {
+    if (!keys.has(key) || !Array.isArray(values) || values.length > UDI_MAX_ROWS ||
+        values.some(value => typeof value !== 'string' || value.length > UDI_MAX_VALUE_LENGTH)) {
+      throw fail(400, '列筛选值无效。');
+    }
+    if (key !== facet) {
+      match += ` AND ${valueSql(key)} IN (SELECT value FROM json_each(?))`;
+      params.push(JSON.stringify(values));
+    }
+  }
+  if (facet) {
+    const expression = valueSql(facet);
+    const choices = db.prepare(`SELECT ${expression} AS value, count(*) AS count FROM udi_lookup_rows ${match} GROUP BY ${expression}`).all(...params);
+    return { choices };
+  }
   const total = db.prepare(`SELECT count(*) AS count FROM udi_lookup_rows ${match}`).get(...params).count;
   const page = Math.min(Number(requestedPage || 1), Math.max(1, Math.ceil(total / UDI_PAGE_SIZE)));
-  const fields = UDI_GROUPS[group].fields;
-  const rows = db.prepare(`SELECT data_json FROM udi_lookup_rows ${match} ORDER BY sheet, source_row LIMIT ? OFFSET ?`)
+  const expression = sort && valueSql(sort.key);
+  const order = sort ? `(${expression} = '') ASC, ${expression} COLLATE NOCASE ${sort.direction}, ` : '';
+  const rows = db.prepare(`SELECT data_json FROM udi_lookup_rows ${match} ORDER BY ${order}sheet, source_row LIMIT ? OFFSET ?`)
     .all(...params, UDI_PAGE_SIZE, (page - 1) * UDI_PAGE_SIZE).map(row => {
       const { sheet, row: sourceRow, ...values } = JSON.parse(row.data_json);
       return { sheet, row: sourceRow, ...Object.fromEntries(fields.map(({ key }) => [key, values[key] ?? ''])) };
@@ -102,7 +127,14 @@ export function createUdiRouter(db, auth, adminUserId) {
     return res.status(403).json({ error: '只有孙立柱的指定账号可更新对照表。' });
   };
   router.get('/status', (_req, res) => res.json(snapshot(db)));
-  router.get('/lookup', (req, res) => res.json(queries(db, req.query)));
+  router.get('/lookup', (req, res) => {
+    const { group, q, page } = req.query;
+    res.json(queries(db, { group, q, page }));
+  });
+  router.post('/lookup', json({ limit: '4mb' }), (req, res) => {
+    if (!req.body || Array.isArray(req.body)) throw fail(400, '查询条件无效。');
+    res.json(queries(db, req.body));
+  });
   router.get('/manage', auth.authenticate, canManage, (_req, res) => res.json(snapshot(db)));
   router.post('/replace', auth.csrfProtection, auth.authenticate, canManage, json({ limit: '4mb' }), auth.authenticate, canManage, (req, res) => {
     const { rows, counts } = validatedRows(req.body);

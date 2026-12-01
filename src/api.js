@@ -46,18 +46,18 @@ export async function download(path, fallbackName) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function useResource(path, refresh = 0) {
+export function useResource(path, refresh = 0, body) {
   const [state, setState] = useState({ data: null, loading: true, error: null });
   useEffect(() => {
     if (!path) { setState({ data: null, loading: false, error: null }); return; }
     const controller = new AbortController();
     setState(previous => ({ ...previous, loading: true, error: null }));
-    api(path, { signal: controller.signal }).then(data => {
+    api(path, { signal: controller.signal, ...(body === undefined ? {} : { method: 'POST', body }) }).then(data => {
       setState({ data, loading: false, error: null });
     }).catch(error => {
       if (error.name !== 'AbortError') setState({ data: null, loading: false, error });
     });
     return () => controller.abort();
-  }, [path, refresh]);
+  }, [path, refresh, body]);
   return state;
 }
