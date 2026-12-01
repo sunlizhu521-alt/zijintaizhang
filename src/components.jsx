@@ -47,7 +47,7 @@ export function RecordDetail({ record, onClose, fitWidth = false }) {
         ['供应商', record.supplier], ['付款主体', record.payer], ['数据类别', CATEGORIES[record.category]], ['跟单员', record.owner],
         ['摘要', record.summary], ['流程号', record.flowCode], ['原台账金额（元）', money(record.amountCents)], ['原台账已付（元）', money(record.paidCents)],
         ['原台账剩余（元）', money(record.remainingCents)], ['流程状态', record.status], ['结清状态', record.settled], ['付款申请状态', record.applicationStatus],
-        ['来源文件', record.filename], ['工作表 / 行号', `${record.sourceSheet} · 第 ${record.sourceRow} 行`], ['备注', record.notes],
+        ['来源文件', record.filename], ['工作表 / 行号', [record.sourceSheet, record.sourceRow == null ? '' : `第 ${record.sourceRow} 行`].filter(Boolean).join(' · ')], ['备注', record.notes],
       ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value == null || value === '' ? '—' : String(value)}</dd></div>)}
     </dl>
     <h3>付款计划与判定依据</h3>{fitWidth ? <div className="plan-card-list" role="list" aria-label="记录付款计划与依据">

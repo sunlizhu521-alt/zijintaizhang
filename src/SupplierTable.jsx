@@ -15,7 +15,7 @@ function recordFields(record) {
   const detail = supplierRecordDetails(record);
   const batchLines = field => detail.installments.length ? detail.installments.map((item, index) => <span className="batch-line" key={index}>第 {index + 1} 笔：{field === 'date' ? display(item.date) : moneyInWan(item.amountCents)}</span>) : '—';
   return [
-    ['供应商', <>{display(record.supplier)}<small className="cell-secondary">{record.sourceSheet} · 第 {record.sourceRow} 行</small>{record.filename && <small className="cell-secondary">{record.filename}</small>}</>],
+    ['供应商', <>{display(record.supplier)}<small className="cell-secondary">{record.sourceSheet}{record.sourceRow != null && ` · 第 ${record.sourceRow} 行`}</small>{record.filename && <small className="cell-secondary">{record.filename}</small>}</>],
     ['付款主体', display(record.payer)], ['数据类别', CATEGORIES[record.category] || '—'], ['跟单员', display(record.owner)],
     ['摘要', <>{display(record.summary)}{record.flowCode && <small className="cell-secondary">OA：{record.flowCode}</small>}</>],
     ['期间金额', <Amount cents={planAmount(record)} />], ['已付', <Amount cents={detail.paidCents} />], ['未付', <Amount cents={detail.unpaidCents} />],

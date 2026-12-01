@@ -1,4 +1,5 @@
 const descriptions = {
+  MANUAL_ESTIMATE_STALE: ['人工预估需重新确认', '在本页手动预估中对照最新底表或预算，确认仍需补充后重新确认，或撤销该预估；已暂停计入汇总。'],
   BUDGET_USAGE_REVIEW: ['综合预算占用需确认', '在文件管理的月度预算中查看预算额度核对明细，核对同笔候选、负金额或多笔综合预算；未确认金额暂不扣除额度。'],
   BUDGET_MATCH_REVIEW: ['月度预算与付款记录不一致', '在文件管理的月度预算中对照双方月份、金额、供应商、付款主体和摘要；确认后修改原表并重新上传，避免重复计款。'],
   MISSING_MONTH: ['计划月份不明确', '确认带年份的计划付款月份；谈判付款还需核对对应月份的支付金额。'],
@@ -37,10 +38,12 @@ function progressDescription(message) {
 }
 
 export function describeReviewIssue(issue, recordsByKey) {
-  const [title, action] = issue.code === 'PAYMENT_PROGRESS_REVIEW' ? progressDescription(String(issue.message ?? ''))
+  const record = recordsByKey.get(issue.recordKey);
+  const [title, action] = issue.code === 'BUDGET_USAGE_REVIEW' && record?.manualEstimate
+    ? ['人工预算额度占用需确认', '在本页手动预估中查看该月额度，并核对相关底表或月度预算中的疑似同笔、负金额；未确认金额暂不占用额度。']
+    : issue.code === 'PAYMENT_PROGRESS_REVIEW' ? progressDescription(String(issue.message ?? ''))
     : Object.hasOwn(descriptions, issue.code) ? descriptions[issue.code]
       : [issue.message || '待核对事项', '对照来源文件确认该项内容。'];
-  const record = recordsByKey.get(issue.recordKey);
   const relatedLocations = [...new Set(issue.relatedRecordKeys ?? [])].flatMap(key => {
     const related = recordsByKey.get(key);
     return related ? [{ filename: related.filename || '', sourceSheet: related.sourceSheet || '',

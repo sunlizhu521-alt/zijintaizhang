@@ -3,7 +3,7 @@ import { CATEGORIES } from '../shared/constants.js';
 import { isInformationIssue } from '../shared/issue-level.js';
 import { detailRecords } from '../shared/payment-detail-selection.js';
 import { supplierRecordDetails } from '../shared/supplier-data.js';
-import { makeSheet } from './exports.js';
+import { makeSheet, manualEstimateColumns, manualEstimateFields } from './exports.js';
 import { paymentTableTotals } from './payment-table.js';
 import { sumApplicationAmounts } from './payment-application.js';
 
@@ -39,9 +39,9 @@ export function dashboardExportScope(query) {
   return scope;
 }
 
-const sourceColumns = [['来源文件', 'filename', 42], ['来源工作表', 'sourceSheet', 22], ['原始行', 'sourceRow', 12]];
+const sourceColumns = [['来源文件', 'filename', 42], ['来源工作表', 'sourceSheet', 22], ['原始行', 'sourceRow', 12], ...manualEstimateColumns];
 const identityColumns = [['供应商', 'supplier', 34], ['跟单员', 'owner'], ['付款主体', 'payer', 22], ['分类', 'category', 26]];
-function identity(record) { return { ...record, category: CATEGORIES[record.category] || record.category }; }
+function identity(record) { return { ...record, ...manualEstimateFields(record), category: CATEGORIES[record.category] || record.category }; }
 function writeIssues(book, issues, title = '待核对事项') {
   makeSheet(book, title, [[title === '普通提示' ? '提示事项' : '核对事项', 'title', 28], ['问题', 'message', 65], [title === '普通提示' ? '说明与处理' : '需要核对', 'action', 65], ...sourceColumns,
     ['关联位置', 'related', 65]], issues.map(issue => ({ ...issue, related: (issue.relatedLocations || []).map(location =>
@@ -115,7 +115,8 @@ function writeReviews(book, groups, issues) {
   writeIssues(book, issues);
 }
 function writeEvidence(book, records) {
-  const base = record => ({ supplier: record.supplier, filename: record.filename, sourceSheet: record.sourceSheet, sourceRow: record.sourceRow });
+  const base = record => ({ ...manualEstimateFields(record), manualUpdatedBy: record.manualUpdatedBy, manualNotes: record.manualNotes,
+    supplier: record.supplier, filename: record.filename, sourceSheet: record.sourceSheet, sourceRow: record.sourceRow });
   const columns = [['供应商', 'supplier', 34], ['计划月份', 'month'], ...sourceColumns, ['依据位置', 'position', 30], ['依据金额（元）', 'amount', 24],
     ['日期', 'dates', 30], ['判定', 'state'], ['依据原文', 'comment', 70], ['付款依据版本', 'version', 65]];
   for (const type of ['payment', 'application']) {

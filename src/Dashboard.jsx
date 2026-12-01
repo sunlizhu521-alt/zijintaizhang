@@ -7,6 +7,7 @@ import SupplierTable from './SupplierTable.jsx';
 import { PaymentRecordsTable, ReviewTable, SupplierSearch, Trend } from './brief-sections.jsx';
 import DashboardDownload, { DashboardDownloadContext } from './DashboardDownload.jsx';
 import SourceFileDownload from './SourceFileDownload.jsx';
+import ManualEstimates from './ManualEstimates.jsx';
 
 const newFilters = () => ({ ...upcomingMonths(), supplier: '' });
 const tabs = [['monthly', '月度汇总'], ['suppliers', '供应商明细'], ['applied', '付款明细'], ['pending', '时间待定'], ['review', '待核对']];
@@ -38,6 +39,7 @@ export default function Dashboard({ user }) {
       <label>结束月份<input type="month" value={filters.to} min={filters.from || undefined} onChange={event => update('to', event.target.value)} /></label>
       <SupplierSearch options={data?.options?.suppliers || []} value={filters.supplier} onChange={value => update('supplier', value)} />
       <span className="range-label">{range}</span>
+      {can(user, 'upload') && <button className="text-button" onClick={() => detail('review')}>预估录入</button>}
     </div></section>
     <ErrorNotice error={rangeError || error} />
     {rangeError ? null : loading ? <Loading /> : data && (view === 'brief' ? <>
@@ -58,7 +60,7 @@ export default function Dashboard({ user }) {
       {tab === 'suppliers' && <section className="panel"><div className="section-heading"><h2>供应商明细 <span className="count">{data.supplierGroups?.length || 0} 家</span></h2><div className="download-actions"><span className="unit-label">万元</span><DashboardDownload options={{ exportView: 'suppliers' }} /></div></div><SupplierTable groups={data.supplierGroups || []} /></section>}
       {tab === 'applied' && <section className="panel"><div className="section-heading"><h2>付款明细</h2><div className="download-actions"><span className="unit-label">万元</span><DashboardDownload options={{ exportView: 'payments' }} /></div></div><PaymentRecordsTable records={data.records} summary={summary} reviewCount={summary.applicationReviewCount} onReview={() => detail('review')} /></section>}
       {tab === 'pending' && <><PaymentTable table={data.pendingPaymentTable} records={data.pendingRecords || []} pending /><section className="panel"><div className="section-heading"><h2>时间待定明细</h2><div className="download-actions"><span className="unit-label">万元 · 跟随供应商筛选</span><DashboardDownload options={{ exportView: 'pending-suppliers' }} /></div></div><SupplierTable exportView="pending-suppliers" groups={data.pendingSupplierGroups || []} /></section></>}
-      {tab === 'review' && <><section className="panel"><div className="section-heading"><h2>待核对供应商</h2><div className="download-actions"><span className="unit-label">万元 · 原台账金额</span><DashboardDownload options={{ exportView: 'review' }} /></div></div><ReviewTable groups={data.reviewSuppliers || []} /></section><section className="panel"><div className="section-heading"><h2>待核对事项 <span className="count">{data.reviewIssues?.length || 0}</span></h2><DashboardDownload options={{ exportView: 'issues' }} /></div><IssuesTable issues={data.reviewIssues} /></section>{!!data.notices?.length && <section className="panel"><div className="download-actions"><DashboardDownload label="下载普通提示" options={{ exportView: 'notices' }} /></div><InformationNotes issues={data.notices} /></section>}</>}
+      {tab === 'review' && <><ManualEstimates user={user} month={filters.from} refresh={refresh} onSaved={() => setRefresh(value => value + 1)} /><section className="panel"><div className="section-heading"><h2>待核对供应商</h2><div className="download-actions"><span className="unit-label">万元 · 原台账金额</span><DashboardDownload options={{ exportView: 'review' }} /></div></div><ReviewTable groups={data.reviewSuppliers || []} /></section><section className="panel"><div className="section-heading"><h2>待核对事项 <span className="count">{data.reviewIssues?.length || 0}</span></h2><DashboardDownload options={{ exportView: 'issues' }} /></div><IssuesTable issues={data.reviewIssues} /></section>{!!data.notices?.length && <section className="panel"><div className="download-actions"><DashboardDownload label="下载普通提示" options={{ exportView: 'notices' }} /></div><InformationNotes issues={data.notices} /></section>}</>}
     </>)}
   </div></DashboardDownloadContext.Provider>;
 }

@@ -5,6 +5,8 @@ import { mergeMonthlyBudgets, budgetFingerprint, budgetTargets } from './monthly
 import { audit, transaction } from './db.js';
 import { resolveProgressPayments, filterProgressOverriddenIssues } from './payment-progress.js';
 import { isLedgerPayerExcluded } from './dashboard.js';
+import { initializeManualEstimates, manualRevision, readManualEstimates, validateManualInput,
+  manualSourceContext, materializeManualEstimates } from './manual-estimates.js';
 
 export function initializeStorage(db) {
   db.exec(`
@@ -45,6 +47,7 @@ export function initializeStorage(db) {
   `);
   const insert = db.prepare('INSERT OR IGNORE INTO file_slots(id) VALUES (?)');
   ALL_SLOTS.forEach(s => insert.run(s.id));
+  initializeManualEstimates(db);
 }
 
 export function fail(status, message) { return Object.assign(new Error(message), { status }); }
@@ -175,7 +178,7 @@ export function restoreVersion(db, slotId, id, revision, event) {
     return { slot: listSlots(db, ALL_SLOTS).find(s => s.id === slotId) };
   });
 }
-export function activeData(db, { includeBudget = true } = {}) {
+function activeSourceData(db) {
   const records = []; const issues = [];
   for (const row of db.prepare(`SELECT v.id,v.slot_id,v.filename,COALESCE(c.parsed_json,v.parsed_json) AS parsed_json FROM file_slots s
     JOIN file_versions v ON v.id=s.current_version_id
@@ -185,14 +188,29 @@ export function activeData(db, { includeBudget = true } = {}) {
     records.push(...parsed.records.map(r => ({ ...r, slotId: row.slot_id, versionId: row.id, filename: row.filename })));
     issues.push(...parsed.issues.map(i => ({ ...i, slotId: row.slot_id, versionId: row.id })));
   }
-  const budget = includeBudget ? mergeMonthlyBudgets(records, activeBudgetRecords(db)) : { records, issues: [], rows: [], suppressed: [] };
+  return { records, issues };
+}
+function manualCalculationData(db, fileBudgets = activeBudgetRecords(db)) {
+  const { records, issues } = activeSourceData(db);
+  const manual = materializeManualEstimates(readManualEstimates(db), manualSourceContext(records, fileBudgets));
+  const source = [...records, ...manual.records];
+  return { records, issues, fileBudgets, manual, source, budgets: [...fileBudgets, ...manual.budgets] };
+}
+export function activeData(db, { includeBudget = true } = {}) {
+  const { records, issues, fileBudgets, manual, source, budgets } = manualCalculationData(db);
+  const budget = includeBudget ? mergeMonthlyBudgets(source, budgets) : { records: source, issues: [], rows: [], suppressed: [] };
   const context = currentProgress(db);
   const resolved = resolveProgressPayments(budget.records, context.progress, context.source);
   const retained = new Set(budget.records.map(r => r.key));
   const slots = listSlots(db);
-  if (includeBudget && budget.rows.length) slots.push(...listSlots(db, [BUDGET_SLOT]));
-  return { records: resolved.records, issues: [...filterProgressOverriddenIssues(issues.filter(i => !i.recordKey || retained.has(i.recordKey)), budget.records), ...budget.issues, ...resolved.issues], slots,
-    budgetReconciliation: budget.rows, budgetSuppressed: budget.suppressed };
+  if (includeBudget && fileBudgets.length) slots.push(...listSlots(db, [BUDGET_SLOT]));
+  return { records: resolved.records, issues: [...filterProgressOverriddenIssues(issues.filter(i => !i.recordKey || retained.has(i.recordKey)), budget.records), ...manual.issues, ...budget.issues, ...resolved.issues], slots,
+    manualUpdatedAt: manual.rows.map(row => row.updatedAt).sort().at(-1),
+    manualEstimates: manual.rows.map(row => {
+      const pool = budget.rows.find(b => b.manualEstimate && b.month === row.month && b.category === row.category);
+      return { ...row, ...(pool?.budgetUsage ? { budgetUsage: pool.budgetUsage } : {}) };
+    }),
+    budgetReconciliation: budget.rows.filter(row => !row.manualEstimate), budgetSuppressed: budget.suppressed };
 }
 
 function setBudgetMonths(db, versionId, parsed) {
@@ -225,10 +243,45 @@ function activeBudgetRecords(db) {
   }
   return records;
 }
-export function budgetSourceRevision(db) { return JSON.stringify(listSlots(db).map(s => [s.id, s.revision])); }
-export function budgetDecisionRevision(db) { return JSON.stringify([PARSER_VERSION, ...listSlots(db, [...SLOTS, BUDGET_SLOT]).map(s => [s.id, s.revision])]); }
+export function budgetSourceRevision(db) { return JSON.stringify([...listSlots(db).map(s => [s.id, s.revision]), manualRevision(db)]); }
+export function budgetDecisionRevision(db) { return JSON.stringify([PARSER_VERSION, ...listSlots(db, [...SLOTS, BUDGET_SLOT]).map(s => [s.id, s.revision]), manualRevision(db)]); }
 export function budgetDecisionContext(db) {
   return { revision: budgetDecisionRevision(db), candidates: budgetTargets(activeData(db, { includeBudget: false }).records) };
+}
+
+export function manualEstimates(db) {
+  return { rows: activeData(db).manualEstimates, revision: budgetDecisionRevision(db) };
+}
+
+export function saveManualEstimate(db, body, event) {
+  const input = validateManualInput(body);
+  return transaction(db, () => {
+    if (input.revision !== budgetDecisionRevision(db)) throw fail(409, '底表、预算或人工预估已变化，请刷新后重新保存。');
+    const before = activeData(db);
+    const previous = db.prepare('SELECT * FROM manual_estimates WHERE month=? AND category=?').get(input.month, input.category);
+    if (input.mode !== 'save' && !previous) throw fail(404, '未找到这笔人工预估。');
+    if (input.mode === 'reconfirm' && !previous.active) throw fail(409, '该人工预估已撤销，请修改金额后重新保存。');
+    const context = manualSourceContext(activeSourceData(db).records, activeBudgetRecords(db));
+    if (input.mode !== 'revoke' && input.category === 'monthly_budget' && context.hasPool(input.month)) {
+      throw fail(409, '该月已有文件综合预算额度，请在文件管理中查看，不可重复增加人工额度。');
+    }
+    const amountCents = input.mode === 'save' ? input.amountCents : previous.amount_cents;
+    const notes = input.mode === 'save' ? input.notes || '' : previous.notes;
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO manual_estimates VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(month,category) DO UPDATE SET amount_cents=excluded.amount_cents,notes=excluded.notes,
+      active=excluded.active,source_fingerprint=excluded.source_fingerprint,revision=excluded.revision,
+      updated_at=excluded.updated_at,updated_by=excluded.updated_by`).run(input.month, input.category, amountCents,
+      notes, input.mode === 'revoke' ? 0 : 1, context.fingerprint(input.month, input.category), (previous?.revision || 0) + 1, now, event.actor);
+    const after = activeData(db);
+    const current = after.manualEstimates.find(row => row.month === input.month && row.category === input.category);
+    audit(db, { ...event, kind: 'operation', action: ({ save: '保存人工预估', reconfirm: '重新确认人工预估', revoke: '撤销人工预估' })[input.mode],
+      target: `manual:${input.month}:${input.category}`, outcome: 'success',
+      details: { previous: previous ? { amountCents: previous.amount_cents, notes: previous.notes, active: Boolean(previous.active),
+        updatedAt: previous.updated_at, updatedBy: previous.updated_by } : null, current,
+        impacts: budgetImpacts(before.records, after.records, input.month) } });
+    return { rows: after.manualEstimates, revision: budgetDecisionRevision(db) };
+  });
 }
 
 function budgetImpacts(before, after, scopeMonth) {
@@ -253,7 +306,7 @@ export function decideBudget(db, input, event, save = false) {
     if (!input || typeof input.key !== 'string' || typeof input.revision !== 'string' || !['merge', 'separate', 'auto'].includes(input.mode)
       || (input.mode === 'merge' && typeof input.targetId !== 'string')) throw fail(400, '请选择有效的预算记录及处理方式。');
     if (input.revision !== budgetDecisionRevision(db)) throw fail(409, '预算、付款来源或合并结果已变化，请刷新后重新确认。');
-    const budgets = activeBudgetRecords(db), index = budgets.findIndex(b => b.key === input.key);
+    const { budgets } = manualCalculationData(db), index = budgets.findIndex(b => !b.manualEstimate && b.key === input.key);
     if (index < 0) throw fail(409, '此笔预算已被替换，请刷新后重新确认。');
     const original = budgets[index], source = activeData(db, { includeBudget: false }).records;
     if (input.mode === 'merge' && !budgetTargets(source).some(t => t.targetId === input.targetId)) throw fail(409, '所选付款来源已失效，请重新选择。');
@@ -286,7 +339,7 @@ export function decideBudgetUsage(db, input, event, save = false) {
       || !['deduct', 'auto'].includes(input.mode) || (input.reason !== undefined && typeof input.reason !== 'string')
       || (input.reason?.length || 0) > 500 || (input.mode === 'deduct' && !input.reason?.trim())) throw fail(400, '请选择付款明细并填写扣除原因（最多500字）。');
     if (input.revision !== budgetDecisionRevision(db)) throw fail(409, '预算、付款来源或扣除结果已变化，请刷新后重新确认。');
-    const budgets = activeBudgetRecords(db), index = budgets.findIndex(row => row.key === input.key);
+    const { budgets } = manualCalculationData(db), index = budgets.findIndex(row => !row.manualEstimate && row.key === input.key);
     if (index < 0) throw fail(409, '此笔预算已被替换，请刷新后重新确认。');
     const original = budgets[index], source = activeData(db, { includeBudget: false }).records;
     const before = mergeMonthlyBudgets(source, budgets), beforeRow = before.rows.find(row => row.key === input.key);
@@ -317,8 +370,11 @@ export function decideBudgetUsage(db, input, event, save = false) {
   return save ? transaction(db, evaluate) : evaluate();
 }
 export function previewBudget(db, parsed) {
-  return mergeMonthlyBudgets(activeData(db, { includeBudget: false }).records,
-    parsed.records.map(r => ({ ...r, budgetOptions: parsed.budgetOptions || {} })));
+  const incoming = parsed.records.map(r => ({ ...r, budgetOptions: parsed.budgetOptions || {} }));
+  const incomingMonths = new Set(incoming.flatMap(row => row.plans.map(plan => plan.month)));
+  const { source, manual } = manualCalculationData(db, [...activeBudgetRecords(db).filter(row => !incomingMonths.has(row.plans[0].month)), ...incoming]);
+  const result = mergeMonthlyBudgets(source, [...incoming, ...manual.budgets]);
+  return { ...result, rows: result.rows.filter(row => !row.manualEstimate) };
 }
 
 export function activeSlotData(db, slotId) {

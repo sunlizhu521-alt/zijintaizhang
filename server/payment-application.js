@@ -109,6 +109,7 @@ function negotiatedApplication(record, plan) {
 }
 
 export function classifyPlanApplications(record, plans) {
+  if (record.manualEstimate) return plans.map(plan => result(plan, 'unapplied', '手动预估尚未落实为实际付款申请，计未提交。'));
   if (record.category === 'monthly_budget' && record.budgetUsage) return plans.map(plan =>
     result(plan, 'unapplied', '综合预算剩余额度尚未落实为实际付款申请，计未提交；申请状态保留在对应付款明细中。'));
   if (['negotiated', 'negotiated_normal'].includes(record.category)) return plans.map(plan => negotiatedApplication(record, plan));

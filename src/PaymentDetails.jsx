@@ -25,7 +25,7 @@ function Evidence({ record, plan }) {
       ['付款 OA 号', record.flowCode], ['原表申请状态', record.applicationStatus],
       ['申请判定依据', plan.applicationBasis], ['批注申请日期', plan.applicationDates?.join('、')], ['流程状态', record.status],
       ['当前节点', record.currentNode || record.raw?.['当前节点']],
-      ['来源文件', record.filename], ['原表位置', `${record.sourceSheet} · 第 ${record.sourceRow} 行${plan.sourceCell ? ` · ${plan.sourceCell}` : ''}`],
+      ['来源文件', record.filename], ['原表位置', [record.sourceSheet, record.sourceRow == null ? '' : `第 ${record.sourceRow} 行`, plan.sourceCell].filter(Boolean).join(' · ')],
       ['备注', record.notes],
       ...(plan.paymentProgressVersion ? [['付款依据版本', `${plan.paymentProgressVersion.filename} · ${plan.paymentProgressVersion.id?.slice(0, 8) || ''}`]] : []),
     ]} />
@@ -59,7 +59,7 @@ export default function PaymentDetails({ records = [], measure = 'totalCents', d
   if (!rows.length) return <Empty title="暂无付款明细" />;
   function detailButton(row) {
     const open = expanded === row.id;
-    return <button className="text-button" aria-expanded={open} aria-label={`${open ? '收起' : '查看'}${row.record.supplier || '该供应商'}${monthText(row.plan.month)}第${row.record.sourceRow}行付款依据`} onClick={() => setExpanded(open ? null : row.id)}>{open ? '收起依据' : '查看依据'}</button>;
+    return <button className="text-button" aria-expanded={open} aria-label={`${open ? '收起' : '查看'}${row.record.supplier || (row.record.manualEstimate ? '手动预估' : '该供应商')}${monthText(row.plan.month)}${row.record.sourceRow == null ? '' : `第${row.record.sourceRow}行`}付款依据`} onClick={() => setExpanded(open ? null : row.id)}>{open ? '收起依据' : '查看依据'}</button>;
   }
   return <div className="payment-drilldown">
     <p className="pd-summary">共 {rows.length} 笔<strong>{selectedLabel}：{moneyInWan(totals[measure])}</strong><span>单位：万元</span></p>

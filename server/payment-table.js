@@ -53,10 +53,12 @@ export function paymentTableTotals(plans) {
 
 export function buildPaymentTable(records, months, slots) {
   const uploaded = new Set(slots.filter(slot => slot.currentVersionId).map(slot => slot.id));
+  const manualCategories = new Set(records.filter(record => record.manualEstimate).map(record => record.category));
+  const hasBudget = uploaded.has('monthly_budget') || manualCategories.has('monthly_budget');
   const slotNames = Object.fromEntries(FUNDS_FILE_SLOTS.map(slot => [slot.id, slot.label]));
   // 父级始终从原始分类求和，不累加已包含子级的中间合计。
-  return { months, hasRecords: records.some(record => record.selectedPlans.some(plan => months.includes(plan.month || 'pending'))), rows: rows.filter(row => row.id !== 'monthly_budget' || uploaded.has('monthly_budget')).map(row => {
-    const sourceSlots = [...new Set(row.categories.map(category => LEDGER_CATEGORIES.includes(category) ? 'schedule' : category))].filter(slot => slot !== 'monthly_budget' || uploaded.has(slot));
+  return { months, hasRecords: records.some(record => record.selectedPlans.some(plan => months.includes(plan.month || 'pending'))), rows: rows.filter(row => row.id !== 'monthly_budget' || hasBudget).map(row => {
+    const sourceSlots = [...new Set(row.categories.map(category => LEDGER_CATEGORIES.includes(category) ? 'schedule' : category))].filter(slot => slot !== 'monthly_budget' || hasBudget);
     const plans = records.filter(record => row.categories.includes(record.category)).flatMap(record => record.selectedPlans);
     const monthly = Object.fromEntries(months.map(month => [month, []]));
     const dated = [];
@@ -65,7 +67,7 @@ export function buildPaymentTable(records, months, slots) {
       monthly[plan.month || 'pending'].push(plan);
       if (plan.month) dated.push(plan);
     }
-    return { ...row, categories: row.categories.filter(category => category !== 'monthly_budget' || uploaded.has(category)), available: sourceSlots.some(slot => uploaded.has(slot)),
+    return { ...row, categories: row.categories.filter(category => category !== 'monthly_budget' || hasBudget), available: sourceSlots.some(slot => uploaded.has(slot)) || row.categories.some(category => manualCategories.has(category)),
       missingSources: sourceSlots.filter(slot => !uploaded.has(slot)).map(slot => slotNames[slot]),
       cells: Object.fromEntries(months.map(month => [month, paymentTableTotals(monthly[month])])),
       period: paymentTableTotals(dated) };

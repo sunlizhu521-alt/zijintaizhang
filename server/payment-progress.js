@@ -21,6 +21,9 @@ export function resolveProgressPayments(records, progress, sourceVersion = null)
   }
   const issues = [];
   const resolved = records.map(record => {
+    if (record.manualEstimate) return { ...record, plans: record.plans.map(plan => ({ ...plan, paidCents: 0,
+      unpaidCents: plan.amountCents, paymentBasis: record.budgetUsage ? '人工综合预算剩余额度，尚未落实为实际付款，计未付。' : '手动预估，尚未落实为实际付款，计未付。',
+      paymentEvidence: [], paymentDates: [], paymentProgressVersion: null })) };
     if (record.category === 'negotiated') return record;
     if (record.category === 'monthly_budget' && record.budgetUsage) {
       return { ...record, plans: record.plans.map(plan => ({ ...plan, paidCents: 0, unpaidCents: plan.amountCents,

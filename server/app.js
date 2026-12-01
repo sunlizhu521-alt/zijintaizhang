@@ -22,7 +22,7 @@ import { dashboardExport, logsExport } from './exports.js';
 import { dashboardExportScope, scopedDashboardExport } from './dashboard-export.js';
 import { initializeStorage, fail, requireSlot, listSlots, createDraft, getDraft, activateDraft,
   listVersions, getVersion, versionDetails, restoreVersion, activeData, activeSlotData, previewBudget, budgetSourceRevision, budgetMonthVersions,
-  budgetDecisionContext, decideBudget, decideBudgetUsage } from './storage.js';
+  budgetDecisionContext, decideBudget, decideBudgetUsage, manualEstimates, saveManualEstimate } from './storage.js';
 
 const distDefault = fileURLToPath(new URL('../dist/', import.meta.url));
 function requestEvent(req) {
@@ -127,8 +127,10 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
   api.use('/users', auth.userRouter);
   const permission = auth.requirePermission;
   api.use('/delivery', createDeliveryRouter(db, permission));
-  const dashboard = query => { const data = activeData(db); return buildDashboard(data.records, data.issues, data.slots, filtersFrom(query)); };
+  const dashboard = query => { const data = activeData(db); return buildDashboard(data.records, data.issues, data.slots, filtersFrom(query), data.manualUpdatedAt); };
   api.get('/dashboard', permission('dashboard'), (req, res) => res.json(dashboard(req.query)));
+  api.get('/manual-estimates', permission('dashboard'), (req, res) => res.json(manualEstimates(db)));
+  api.post('/manual-estimates', permission('dashboard'), permission('upload'), (req, res) => res.json(saveManualEstimate(db, req.body, requestEvent(req))));
   api.get('/dashboard/export', permission('dashboard'), permission('export'), async (req, res) => {
     const filters = filtersFrom(req.query), scope = dashboardExportScope(req.query);
     const data = dashboard(req.query);

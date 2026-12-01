@@ -126,7 +126,7 @@ function supplierGroups(records) {
   });
 }
 
-export function buildDashboard(records, issues = [], slots = [], filters = {}) {
+export function buildDashboard(records, issues = [], slots = [], filters = {}, manualUpdatedAt) {
   validateFilters(filters);
   // 仅收窄资金付款台账；文件管理和月度预算核对仍保留完整来源。
   const excludedRecords = records.filter(record => isLedgerPayerExcluded(record.payer));
@@ -186,7 +186,7 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}) {
   const recordsByKey = new Map(reviewableRecords.map(record => [record.key, record]));
   const relevantKeys = new Set(selectedRecords.filter(record => recordsByKey.has(record.key)).map(record => record.key));
   // 从当前需核对记录重建重复提示，避免缓存仍将“不支付”记录列为关联项。
-  const combinedIssues = [...issues.filter(issue => !['DUPLICATE_FLOW', 'POSSIBLE_DUPLICATE'].includes(issue.code)), ...findDuplicateIssues(reviewableRecords),
+  const combinedIssues = [...issues.filter(issue => !['DUPLICATE_FLOW', 'POSSIBLE_DUPLICATE'].includes(issue.code)), ...findDuplicateIssues(reviewableRecords.filter(record => !record.manualEstimate)),
     ...applicationReviewRecords.map(record => issueFor(record, 'APPLICATION_PARTIAL_REVIEW', record.applicationBasis))].filter(issue =>
     !issue.recordKey || relevantKeys.has(issue.recordKey));
   for (const slot of slots) if (!slot.currentVersionId) combinedIssues.push({
@@ -207,6 +207,7 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}) {
   }
   const reviews = new Map();
   for (const record of selectedRecords) {
+    if (record.manualEstimate) continue;
     const reviewIssues = issuesByRecord.get(record.key);
     if (!reviewIssues) continue;
     if (!reviews.has(record.supplier)) reviews.set(record.supplier, { supplier: record.supplier, totalCents: 0, records: [], reviewIssues: [] });
@@ -218,7 +219,8 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}) {
     group.records.push({ ...record, reviewBalanceMismatch, reviewIssues,
       reviewRemainingCents: record.remainingCents ?? (record.paidCents == null ? null : add(record.amountCents, -record.paidCents)) });
   }
-  const updatedAt = slots.filter(slot => slot.currentVersionId).map(slot => Number.isFinite(Date.parse(slot.updatedAt)) ? slot.updatedAt : slot.uploadedAt)
+  const updatedAt = [...slots.filter(slot => slot.currentVersionId).map(slot => Number.isFinite(Date.parse(slot.updatedAt)) ? slot.updatedAt : slot.uploadedAt),
+    manualUpdatedAt, ...records.filter(record => record.manualEstimate).map(record => record.manualUpdatedAt)]
     .filter(value => Number.isFinite(Date.parse(value)))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? new Date().toISOString();
   return {
@@ -230,7 +232,7 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}) {
     pendingRecords,
     supplierGroups: groups,
     pendingSupplierGroups: pending ? groups : supplierGroups(pendingRecords),
-    topSuppliers: groups.filter(group => group.unpaidCents !== null && group.unpaidCents > 0)
+    topSuppliers: supplierGroups(selectedRecords.filter(record => !record.manualEstimate)).filter(group => group.unpaidCents !== null && group.unpaidCents > 0)
       .sort((a, b) => b.unpaidCents - a.unpaidCents || a.supplier.localeCompare(b.supplier, 'zh-CN'))
       .slice(0, 10).map(({ supplier, unpaidCents, uncertainCount }) => ({ supplier, unpaidCents, uncertainCount })),
     monthlyTrend: months.filter(row => row.month !== 'pending').map(({ month }) => ({ month,
