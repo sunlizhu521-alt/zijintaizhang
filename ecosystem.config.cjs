@@ -9,6 +9,7 @@ if (!/^[0-9a-f]{40}$/.test(release) || path.basename(path.dirname(__dirname)) !=
 if (config.port !== 4010 || config.host !== '127.0.0.1' || config.trustProxy !== 'loopback' || config.publicOrigin !== 'https://129.211.9.242') {
   throw new Error('Deployment settings differ from the reviewed configuration.');
 }
+const udiAdminFile = path.join(projectRoot, 'shared/udi-admin-user-id');
 module.exports = {
   apps: [{
     name: 'zijintaizhang', cwd: __dirname, script: path.join(__dirname, 'server/index.js'),
@@ -21,7 +22,7 @@ module.exports = {
     env: {
       NODE_ENV: 'production', HOST: config.host, PORT: config.port,
       PUBLIC_ORIGIN: config.publicOrigin, TRUST_PROXY: config.trustProxy,
-      UDI_ADMIN_USER_ID: config.udiAdminUserId || '',
+      UDI_ADMIN_USER_ID: fs.existsSync(udiAdminFile) ? fs.readFileSync(udiAdminFile, 'utf8').trim() : '',
       DATA_DIR: path.join(projectRoot, 'shared/data'), RELEASE_SHA: release, TZ: 'Asia/Shanghai',
     },
   }],

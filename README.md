@@ -80,7 +80,7 @@
 
 孙立柱使用资金台账账号打开「管理文件」，选择不超过 128 MiB 的 `.xls` 或 `.xlsx`。浏览器读取四张指定工作表，预览记录数后提交查询字段和来源行号。服务端保存当前生效版本及更新记录。首次导入和日常更新使用同一槽位。
 
-首次部署时，在 `shared/config.json` 将 `udiAdminUserId` 设为经核对的孙立柱启用管理员账号 ID，再发布应用。通过 `deploy/nginx-location.conf.example` 将独立入口加入现有 HTTPS 路由片段，备份配置并通过 `nginx -t` 后重载。未绑定账号 ID 时，文件更新接口拒绝写入。
+首次部署时，把经核对的孙立柱启用管理员账号 ID 写入服务器 `shared/udi-admin-user-id`，文件权限设为 `0600`，由应用进程用户持有，再发布应用。通过 `deploy/nginx-location.conf.example` 将独立入口加入现有 HTTPS 路由片段，备份配置并通过 `nginx -t` 后重载。未绑定账号 ID 时，文件更新接口拒绝写入。
 
 ## 架构
 
