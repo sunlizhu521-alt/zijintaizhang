@@ -1,7 +1,7 @@
 import { Router, json } from 'express';
 import { audit, transaction } from './db.js';
 import { fail } from './storage.js';
-import { barcodeKey, lookupKey, UDI_GROUPS, UDI_MAX_ROWS, UDI_MAX_VALUE_LENGTH, UDI_PAGE_SIZE, UDI_SHEETS } from '../shared/udi.js';
+import { barcodeKey, lookupKey, UDI_GROUPS, UDI_MAX_ROWS, UDI_MAX_VALUE_LENGTH, UDI_PAGE_SIZE, UDI_SHEETS, UDI_TITLE } from '../shared/udi.js';
 
 const byId = new Map(UDI_SHEETS.map(sheet => [sheet.id, sheet]));
 const beijingDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -108,7 +108,7 @@ export function createUdiRouter(db, auth, adminUserId) {
       }
       db.prepare('UPDATE udi_lookup_slot SET revision = revision + 1, updated_at = ? WHERE id = 1').run(new Date().toISOString());
       const current = snapshot(db);
-      audit(db, { kind: 'operation', action: '更新DUI对照信息', outcome: 'success', actor: req.user, ip: req.ip,
+      audit(db, { kind: 'operation', action: `更新${UDI_TITLE}`, outcome: 'success', actor: req.user, ip: req.ip,
         method: req.method, path: req.originalUrl, details: { revision: current.revision, counts } });
       return current;
     });

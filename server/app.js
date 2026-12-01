@@ -288,8 +288,8 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     const udiHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8')
       .replace(/<title>[^<]*<\/title>/, `<title>${UDI_TITLE}</title>`)
       .replace(/(<meta\s+name="description"\s+content=")[^"]*(")/, '$1查询证书对应型号、SKU、EAN、UDI 和 UPC$2');
-    app.get([UDI_BASE, `${UDI_BASE}/`], (req, res) => {
-      if (!req.path.endsWith('/')) return res.redirect(308, `${UDI_BASE}/`);
+    app.get([UDI_BASE, '/duiduizhaoxinxi'], (req, res) => {
+      if (req.path !== `${UDI_BASE}/`) return res.redirect(308, `${UDI_BASE}/`);
       res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(udiHtml);
     });
     app.use(BASE_PATH, express.static(distDir, { index: 'index.html', dotfiles: 'deny', maxAge: 0 }));

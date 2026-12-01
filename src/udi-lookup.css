@@ -1,7 +1,7 @@
 .udi-page {
   --accent: #145d62;
   --accent-soft: #e6f4f2;
-  width: min(1180px, 100%);
+  width: 100%;
   margin: 0 auto;
   padding: clamp(22px, 5vw, 58px);
 }
@@ -39,10 +39,11 @@
 .udi-search button { flex-shrink: 0; }
 .udi-search small, .udi-source { color: var(--muted); }
 .udi-results { margin-top: 22px; }
-.udi-results table { min-width: 720px; }
+.udi-results table { table-layout: fixed; }
+.udi-results th { white-space: normal; }
 .udi-results td { overflow-wrap: anywhere; }
+.udi-field-label { display: none; }
 .udi-code { font-variant-numeric: tabular-nums; user-select: all; }
-.udi-source { min-width: 125px; }
 .udi-source small { display: block; }
 .udi-file-slot { margin-top: 8px; }
 .udi-file-slot ul { margin: 12px 0; padding: 0; list-style: none; }
@@ -51,3 +52,33 @@
 .udi-preview-filename { margin: 12px 0; font-weight: 600; overflow-wrap: anywhere; }
 .udi-file-slot > button { margin-top: 10px; }
 .udi-admin-actions { display: flex; justify-content: flex-end; margin-top: 18px; }
+
+@media (max-width: 760px) {
+  .udi-page { padding: 16px; }
+  .udi-heading, .udi-results .pagination { flex-wrap: wrap; }
+  .udi-results .table-wrap { border: 0; overflow: visible; }
+  .udi-results table, .udi-results tbody { display: block; }
+  .udi-results thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .udi-results tbody tr {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .udi-results td {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 10px;
+    padding: 0;
+    border: 0;
+  }
+  .udi-field-label { display: block; color: var(--muted); }
+}

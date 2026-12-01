@@ -57,11 +57,16 @@ export default function UdiLookup() {
       {search && <section className="udi-results" aria-label="查询结果" aria-busy={results.loading}>
         {results.loading ? <Loading /> : results.error ? <ErrorNotice error={results.error} /> :
           results.data && (results.data.rows.length ? <>
-            <div className="table-wrap"><table aria-label={UDI_GROUPS[group].label}>
-              <thead><tr>{fields.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th scope="col">来源工作表</th></tr></thead>
-              <tbody>{results.data.rows.map(record => <tr key={`${record.sheet}:${record.row}`}>
-                {fields.map(field => <td className={field.partial ? '' : 'udi-code'} key={field.key}>{record[field.key] || '—'}</td>)}
-                <td className="udi-source">{UDI_SHEETS.find(sheet => sheet.id === record.sheet).name}<small>第 {record.row} 行</small></td>
+            <div className="table-wrap"><table role="table" aria-label={UDI_GROUPS[group].label}>
+              <thead role="rowgroup"><tr role="row">{fields.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th scope="col">来源工作表</th></tr></thead>
+              <tbody role="rowgroup">{results.data.rows.map(record => <tr role="row" key={`${record.sheet}:${record.row}`}>
+                {fields.map(field => <td role="cell" key={field.key}>
+                  <span className="udi-field-label" aria-hidden="true">{field.label}</span>
+                  <span className={field.partial ? '' : 'udi-code'}>{record[field.key] || '—'}</span>
+                </td>)}
+                <td role="cell"><span className="udi-field-label" aria-hidden="true">来源工作表</span>
+                  <span className="udi-source">{UDI_SHEETS.find(sheet => sheet.id === record.sheet).name}<small>第 {record.row} 行</small></span>
+                </td>
               </tr>)}</tbody>
             </table></div>
             <Pager page={results.data.page} size={results.data.pageSize} total={results.data.total}

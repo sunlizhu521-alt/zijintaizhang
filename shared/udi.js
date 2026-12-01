@@ -1,5 +1,5 @@
-export const UDI_BASE = '/duiduizhaoxinxi';
-export const UDI_TITLE = 'DUI对照信息';
+export const UDI_BASE = '/udiduizhaoxinxi';
+export const UDI_TITLE = 'UDI对照信息';
 export const UDI_PAGE_SIZE = 50;
 export const UDI_MAX_ROWS = 10_000;
 export const UDI_MAX_VALUE_LENGTH = 512;

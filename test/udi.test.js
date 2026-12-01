@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
 import { parseUdiWorkbook } from '../src/udi-workbook.js';
@@ -95,5 +98,20 @@ test('anonymous lookup and a single authorized editor across replacement and res
   await app.restart();
   assert.equal((await lookup('udi', 'model')).data.total, 6);
   assert.equal((await app.request('/files')).status, 401);
-  assert.equal(app.db.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='更新DUI对照信息'").get().n, 2);
+  assert.equal(app.db.prepare("SELECT count(*) AS n FROM audit_logs WHERE action='更新UDI对照信息'").get().n, 2);
+});
+
+test('UDI page title and canonical URL preserve old bookmarks', async t => {
+  const distDir = await mkdtemp(join(tmpdir(), 'udi-routes-'));
+  t.after(() => rm(distDir, { recursive: true, force: true }));
+  await writeFile(join(distDir, 'index.html'), '<title>资金台账</title>');
+  const { origin } = await appFixture(t, { distDir });
+  const page = await fetch(`${origin}/udiduizhaoxinxi/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<title>UDI对照信息<\/title>/);
+  for (const path of ['/udiduizhaoxinxi', '/duiduizhaoxinxi', '/duiduizhaoxinxi/']) {
+    const response = await fetch(`${origin}${path}`, { redirect: 'manual' });
+    assert.equal(response.status, 308, path);
+    assert.equal(response.headers.get('location'), '/udiduizhaoxinxi/');
+  }
 });
