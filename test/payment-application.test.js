@@ -16,6 +16,19 @@ function record(plans, applicationInstallments = [], category = 'negotiated') {
 const result = row => classifyPlanApplications(row, row.plans);
 const amounts = row => result(row).map(p => [p.appliedUnpaidCents, p.unappliedUnpaidCents]);
 
+test('综合预算未落实余额不继承原预算行已提交状态，原始状态保留', () => {
+  for (const remaining of [0, 12345]) {
+    const source = { category: 'monthly_budget', applicationStatus: '已提交', budgetUsage: { remainingCents: remaining },
+      plans: [{ month: '2026-12', amountCents: remaining, paidCents: 0, unpaidCents: remaining }] };
+    const before = structuredClone(source);
+    const derived = result(source)[0];
+    assert.equal(derived.applicationState, 'unapplied');
+    assert.equal(derived.appliedUnpaidCents, 0);
+    assert.equal(derived.unappliedUnpaidCents, remaining);
+    assert.deepEqual(source, before);
+  }
+});
+
 test('申请日期与明确申请单提交独立于付款时间和 OA，日期验证不猜年份', () => {
   for (const text of [applied, '申请日期:2026-11-02', '申请时间：2026/11/02', '申请单已提交', '已提交付款申请单', '付款申请单：已提交', '是否提交付款申请单：是']) {
     assert.equal(commentApplication(text).state, 'applied', text);

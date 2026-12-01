@@ -303,7 +303,7 @@ test('同流程号多笔记录保留并提示核对', async () => {
   assert.equal(parsed.issues.filter(issue => issue.code === 'DUPLICATE_FLOW').length, 2);
 });
 
-test('谈判表的非分批付款也读取分期批注，付款日期跨年仍归原计划月', async () => {
+test('谈判表的正常付款按OA进度判断，批注保留且原计划月份不变', async () => {
   const { workbook, negotiated, progress } = scheduleBook();
   negotiated.getCell('O2').value = '否';
   negotiated.getCell('K2').value = '已归档';
@@ -313,11 +313,13 @@ test('谈判表的非分批付款也读取分期批注，付款日期跨年仍�
   progress.addRow(['MDST-DGFK20261101001', 1234.56, '样例供应商甲', '示例主体', '已付款']);
   const { records } = await parseWorkbook(await asBuffer(workbook), { slotId: 'schedule' });
   assert.equal(records[0].category, 'negotiated_normal');
-  assert.deepEqual(records[0].plans.map(p => [p.month, p.paidCents, p.unpaidCents]), [['2026-11', 20000, 30000], ['2026-12', 0, 73456]]);
-  assert.deepEqual(records[0].plans[0].paymentDates, ['2027-01-05']);
+  assert.deepEqual(records[0].plans.map(p => [p.month, p.paidCents, p.unpaidCents]), [['2026-11', 50000, 0], ['2026-12', 73456, 0]]);
+  assert.deepEqual(records[0].plans[0].paymentDates, []);
+  assert.equal(records[0].comments.P2, '2027年1月5日-已支付\n申请日期：2026年11月2日');
+  assert.equal(records[0].plans[0].paymentEvidence[0].status, '已付款');
 });
 
-test('两类谈判的分期和月金额批注写明付款时间即计已付，申请日期不计且月份不迁移', async () => {
+test('谈判付款批注写明付款时间计已付，正常谈判付款未匹配进度仍计未付且月份不迁移', async () => {
   for (const split of ['是', '否']) {
     for (const monthly of [false, true]) {
       const { workbook, negotiated } = scheduleBook();
@@ -331,13 +333,14 @@ test('两类谈判的分期和月金额批注写明付款时间即计已付，�
       const { records } = await parseWorkbook(await asBuffer(workbook), { slotId: 'schedule' });
       const record = records[0];
       assert.equal(record.category, split === '是' ? 'negotiated' : 'negotiated_normal');
+      const novemberPaid = split === '是' ? monthly ? 50000 : 20000 : 0;
       assert.deepEqual(record.plans.map(({ month, paidCents, unpaidCents }) => ({ month, paidCents, unpaidCents })), [
-        { month: '2026-11', paidCents: monthly ? 50000 : 20000, unpaidCents: monthly ? 0 : 30000 },
+        { month: '2026-11', paidCents: novemberPaid, unpaidCents: 50000 - novemberPaid },
         { month: '2026-12', paidCents: 0, unpaidCents: 73456 },
       ]);
-      assert.deepEqual(record.plans[0].paymentDates, ['2027-01-02']);
+      assert.deepEqual(record.plans[0].paymentDates, split === '是' ? ['2027-01-02'] : []);
       assert.deepEqual(record.plans[1].paymentDates, []);
-      assert.ok(record.plans[0].paymentEvidence.some(evidence => evidence.sourceCell === 'P2'));
+      assert.equal(record.plans[0].paymentEvidence.some(evidence => evidence.sourceCell === 'P2'), split === '是');
       assert.equal(record.comments.P2, '付款时间（付款节奏跟进）：2027年1月2日');
     }
   }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPlanPayments, commentPaymentState, commentPaymentDates } from '../server/payment-status.js';
-import { resolveProgressPayments } from '../server/payment-progress.js';
+import { resolveProgressPayments, filterProgressOverriddenIssues } from '../server/payment-progress.js';
 
 function classify(category, plans, extra = {}) {
   const issues = [];
@@ -186,8 +186,8 @@ const progressRow = (extra = {}) => ({ sourceSheet: '付款进度整理', source
   supplier: '样例供应商', payer: '样例主体', amountCents: 10000, status: '已付款', ...extra });
 const resolve = (record, rows, available = true) => resolveProgressPayments([record], { rows, available }, { id: 'v1', filename: '样例.xlsx' });
 
-test('正常付款与三类预估明确关联已付款，归档与申请时间不作为依据且不修改原对象', () => {
-  for (const category of ['normal', 'normal_unreconciled', 'shipment', 'after_sales', 'unregistered']) {
+test('全部正常付款与三类预估明确关联已付款，归档与申请时间不作为依据且不修改原对象', () => {
+  for (const category of ['negotiated_normal', 'normal', 'normal_unreconciled', 'shipment', 'after_sales', 'unregistered']) {
     const original = progressRecord({ category, sourceSheet: category === 'normal' ? '正常付款' : '谈判付款', status: '未归档' });
     const result = resolve(original, [progressRow()]);
     const resolved = result.records[0].plans[0];
@@ -198,7 +198,7 @@ test('正常付款与三类预估明确关联已付款，归档与申请时间�
     assert.equal(resolved.paymentEvidence[0].sourceRow, 2);
     assert.equal(original.plans[0].paidCents, undefined);
   }
-  for (const category of ['negotiated', 'negotiated_normal']) {
+  for (const category of ['negotiated']) {
     const original = progressRecord({ category, sourceSheet: '谈判付款', plans: classify(category, [plan()]).plans });
     assert.equal(resolve(original, [progressRow()]).records[0].plans[0].paidCents, 0);
   }
@@ -230,18 +230,74 @@ test('未完成对账仍按付款进度判断已付，保留缺失依据与原�
   }
 });
 
-test('同号多笔按金额供应商付款主体消歧，重复候选与状态冲突不猜已付', () => {
+test('同号多笔按金额供应商付款主体消歧，同状态保留全部依据，冲突不猜已付', () => {
   const rows = [progressRow({ sourceRow: 2, amountCents: 20000, status: '未付款' }),
     progressRow({ sourceRow: 3, supplier: '其他供应商', status: '未付款' }),
     progressRow({ sourceRow: 4, payer: '其他主体', status: '未付款' }), progressRow({ sourceRow: 5 })];
   assert.equal(resolve(progressRecord(), rows).records[0].plans[0].paidCents, 10000);
   assert.equal(resolve(progressRecord(), rows).records[0].plans[0].paymentEvidence[0].sourceRow, 5);
-  for (const extra of [progressRow({ sourceRow: 6 }), progressRow({ sourceRow: 6, status: '未付款' })]) {
-    const result = resolve(progressRecord(), [...rows, extra]);
-    assert.equal(result.records[0].plans[0].paidCents, 0);
-    assert.match(result.records[0].plans[0].paymentBasis, /多笔|冲突/);
+  const repeated = resolve(progressRecord(), [...rows, progressRow({ sourceRow: 6 })]);
+  assert.equal(repeated.records[0].plans[0].paidCents, 10000);
+  assert.deepEqual(repeated.records[0].plans[0].paymentEvidence.map(row => row.sourceRow), [5, 6]);
+  const conflict = resolve(progressRecord(), [...rows, progressRow({ sourceRow: 6, status: '未付款' })]);
+  assert.equal(conflict.records[0].plans[0].paidCents, 0);
+  assert.match(conflict.records[0].plans[0].paymentBasis, /冲突/);
+  assert.equal(resolve(progressRecord(), [progressRow({ amountCents: 1 })]).records[0].plans[0].paidCents, 10000);
+});
+
+test('唯一OA已付款不受金额差异或批注影响，谈判付款仍以批注为准', () => {
+  for (const category of ['normal', 'normal_unreconciled', 'negotiated_normal']) {
+    const source = progressRecord({ category, flowCode: ' ｍｄｓｔ－ｄｇｆｋ２０２６１１０１００１ ',
+      plans: [{ ...plan(), paidCents: null, unpaidCents: null, sourceComment: '部分付款待确认' }] });
+    const before = structuredClone(source);
+    const result = resolve(source, [progressRow({ amountCents: null, supplier: '原表另一名称' })]);
+    assert.equal(result.records[0].plans[0].paidCents, 10000);
+    assert.equal(result.records[0].plans[0].unpaidCents, 0);
+    assert.deepEqual(source, before);
+    const unpaid = resolve(source, [progressRow({ status: '未付款' })]);
+    assert.equal(unpaid.records[0].plans[0].paidCents, 0);
+    assert.equal(unpaid.records[0].plans[0].unpaidCents, 10000);
   }
-  assert.match(resolve(progressRecord(), [progressRow({ amountCents: 1 })]).records[0].plans[0].paymentBasis, /不一致/);
+  const negotiated = progressRecord({ category: 'negotiated', plans: classify('negotiated', [plan()]).plans });
+  assert.equal(resolve(negotiated, [progressRow()]).records[0].plans[0].paidCents, 0);
+});
+
+test('同OA不同金额只在状态矛盾且无法消歧时待核对，缺失状态不视为已付', () => {
+  const common = { supplier: '另外供应商', payer: '另外主体' };
+  const rows = [progressRow({ ...common, amountCents: 20000 }), progressRow({ ...common, sourceRow: 3, amountCents: 30000 })];
+  const paid = resolve(progressRecord(), rows).records[0].plans[0];
+  assert.equal(paid.paidCents, 10000);
+  assert.equal(paid.paymentEvidence.length, 2);
+  const conflict = resolve(progressRecord(), [rows[0], { ...rows[1], status: '' }]);
+  assert.equal(conflict.records[0].plans[0].paidCents, 0);
+  assert.match(conflict.records[0].plans[0].paymentBasis, /冲突/);
+  const identity = resolve(progressRecord(), [rows[0], progressRow({ amountCents: 30000 })]);
+  assert.equal(identity.records[0].plans[0].paidCents, 10000);
+});
+
+test('进度覆盖后只移除正常谈判行旧批注付款提示，保留原金额及其他核对事项', () => {
+  const records = [progressRecord({ key: 'n', category: 'negotiated_normal' }), progressRecord({ key: 't', category: 'negotiated' })];
+  const issues = [
+    { recordKey: 'n', code: 'PAYMENT_STATUS_UNCERTAIN', message: '批注矛盾' },
+    { recordKey: 'n', code: 'RULE_PAID_MISMATCH', message: '按批注识别的已付合计与原台账已付不同' },
+    { recordKey: 'n', code: 'RULE_PAID_MISMATCH', message: '按付款进度整理识别的已付合计与原台账已付不同' },
+    { recordKey: 'n', code: 'BALANCE_MISMATCH', message: '原台账不平' },
+    { recordKey: 'n', code: 'APPLICATION_PARTIAL_REVIEW', message: '部分申请' },
+    { recordKey: 't', code: 'PAYMENT_STATUS_UNCERTAIN', message: '批注矛盾' },
+  ];
+  assert.deepEqual(filterProgressOverriddenIssues(issues, records), issues.slice(2));
+  assert.equal(issues.length, 6);
+});
+
+test('综合预算剩余额度不是实际OA付款，始终未付且不新增缺OA提示', () => {
+  const source = progressRecord({ category: 'monthly_budget', amountCents: 200000000, budgetUsage: { remainingCents: 10000 } });
+  for (const rows of [[], [progressRow()]]) {
+    const result = resolve(source, rows);
+    assert.equal(result.records[0].plans[0].paidCents, 0);
+    assert.equal(result.records[0].plans[0].unpaidCents, 10000);
+    assert.deepEqual(result.records[0].plans[0].paymentEvidence, []);
+    assert.equal(result.issues.length, 0);
+  }
 });
 
 test('进度解析保留零负金额及待定日期，已付未付之和保持原金额', () => {

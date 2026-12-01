@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ALL_SLOTS, PARSER_VERSION, SLOTS, BUDGET_SLOT } from '../shared/constants.js';
 import { mergeMonthlyBudgets, budgetFingerprint, budgetTargets } from './monthly-budget.js';
 import { audit, transaction } from './db.js';
-import { resolveProgressPayments } from './payment-progress.js';
+import { resolveProgressPayments, filterProgressOverriddenIssues } from './payment-progress.js';
 import { isLedgerPayerExcluded } from './dashboard.js';
 
 export function initializeStorage(db) {
@@ -155,7 +155,7 @@ export function versionDetails(db, slotId, id) {
     ...(parsed.kind === 'archive' ? { kind: parsed.kind, sheets: parsed.sheets, selectedSheets: parsed.selectedSheets } : {}),
     progressSource: context.source, progressScope: slotId === 'schedule' ? 'self' : 'current',
     records: resolved.records,
-    issues: [...parsed.issues.map(i => ({ ...i, versionId: row.id, slotId })), ...resolved.issues] };
+    issues: [...filterProgressOverriddenIssues(parsed.issues, resolved.records).map(i => ({ ...i, versionId: row.id, slotId })), ...resolved.issues] };
 }
 export function restoreVersion(db, slotId, id, revision, event) {
   return transaction(db, () => {
@@ -186,7 +186,7 @@ export function activeData(db, { includeBudget = true } = {}) {
   const retained = new Set(budget.records.map(r => r.key));
   const slots = listSlots(db);
   if (includeBudget && budget.rows.length) slots.push(...listSlots(db, [BUDGET_SLOT]));
-  return { records: resolved.records, issues: [...issues.filter(i => !i.recordKey || retained.has(i.recordKey)), ...budget.issues, ...resolved.issues], slots,
+  return { records: resolved.records, issues: [...filterProgressOverriddenIssues(issues.filter(i => !i.recordKey || retained.has(i.recordKey)), budget.records), ...budget.issues, ...resolved.issues], slots,
     budgetReconciliation: budget.rows, budgetSuppressed: budget.suppressed };
 }
 

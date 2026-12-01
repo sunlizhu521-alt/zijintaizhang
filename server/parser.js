@@ -5,7 +5,7 @@ import { ALL_SLOTS, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, BUDGET_SLOT, PARSER_V
 import { oaSheetMetadata, parseOaWorkbook } from './oa-parser.js';
 import { findDuplicateIssues } from './dashboard.js';
 import { classifyPlanPayments, commentPaymentState } from './payment-status.js';
-import { resolveProgressPayments } from './payment-progress.js';
+import { resolveProgressPayments, filterProgressOverriddenIssues } from './payment-progress.js';
 import { normalizeWorksheetParts } from './xlsx-compat.js';
 import { isDeliverySlot, deliverySheetMetadata, parseDeliveryWorkbook } from './delivery-parser.js';
 
@@ -446,6 +446,6 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
   issues.push(...findDuplicateIssues(records));
   return { parserVersion: PARSER_VERSION, ...(slotId === BUDGET_SLOT.id ? { kind: 'monthly_budget', months: [...new Set(records.flatMap(r => r.plans.map(p => p.month)))].sort() } : {}),
     records: paymentProgress ? resolveProgressPayments(records, paymentProgress).records : records,
-    issues, selectedSheets: paymentProgress && workbook.getWorksheet('付款进度整理') ? [...selected, '付款进度整理'] : selected,
+    issues: filterProgressOverriddenIssues(issues, records), selectedSheets: paymentProgress && workbook.getWorksheet('付款进度整理') ? [...selected, '付款进度整理'] : selected,
     sheets, ...(paymentProgress ? { paymentProgress } : {}) };
 }

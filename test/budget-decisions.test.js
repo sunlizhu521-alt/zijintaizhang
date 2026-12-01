@@ -187,7 +187,7 @@ test('changed budget parse results require confirmation again rather than reusin
   assert.equal(total(app, '2026-12'), 70000);
 });
 
-test('manual decision previews include comprehensive forecast coverage and leave original paid evidence intact', async t => {
+test('manual decisions recalculate outside allowance usage without altering original paid evidence', async t => {
   const app = await appFixture(t), admin = await app.login();
   await app.upload('schedule', await syntheticSchedule(), admin);
   await app.upload('shipment', await syntheticForecast(), admin);
@@ -198,15 +198,17 @@ test('manual decision previews include comprehensive forecast coverage and leave
     budgetOptions: { forecastCoverage: [draft.data.budget[0].key], payerCorrections: [] },
   })).status, 200);
   let data = await state(app, admin), row = data.rows.find(r => r.supplier === '合成供应商乙');
-  assert.equal(row.status, 'review'); assert.equal(total(app, '2026-11'), 280000); assert.equal(data.suppressed.length, 1);
+  assert.equal(row.status, 'review'); assert.equal(total(app, '2026-11'), 220000); assert.deepEqual(data.suppressed, []);
+  assert.equal(data.rows.find(r => r.supplier === '多家供应商').budgetUsage.occupiedCents, 65000);
   const preview = await send(app, admin, command(data, row, 'separate'), true);
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
-  assert.deepEqual(preview.data.impacts.find(item => item.month === '2026-11'), { month: '2026-11', beforeCents: 280000, afterCents: 300100 });
+  assert.deepEqual(preview.data.impacts.find(item => item.month === '2026-11'), { month: '2026-11', beforeCents: 220000, afterCents: 220100 });
   assert.equal((await send(app, admin, command(data, row, 'separate'))).status, 200);
   data = await state(app, admin); row = data.rows.find(r => r.key === row.key);
   const target = data.candidates.find(c => c.supplier === row.supplier && c.month === row.month);
   assert.equal((await send(app, admin, command(data, row, 'merge', target.targetId))).status, 200);
-  assert.equal(total(app, '2026-11'), 280000); assert.equal((await state(app, admin)).suppressed.length, 1);
+  assert.equal(total(app, '2026-11'), 220000); assert.deepEqual((await state(app, admin)).suppressed, []);
+  assert.equal((await state(app, admin)).rows.find(r => r.supplier === '多家供应商').budgetUsage.occupiedCents, 65000);
   const original = activeData(app.db).records.find(r => r.supplier === '合成供应商乙' && r.slotId === 'schedule');
   assert.equal(original.plans[0].amountCents, 20000); assert.equal(original.plans[0].paidCents, 20000);
 });

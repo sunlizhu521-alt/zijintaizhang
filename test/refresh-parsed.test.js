@@ -291,7 +291,7 @@ test('新上传解析版本无需派生缓存，过期派生缓存不会覆盖�
   assert.equal(activeData(db).records.length, 3);
 });
 
-test('v4缓存升级后付款时间批注生效，两类谈判均更新且原文件与计划金额不变', async t => {
+test('v4缓存升级后谈判付款按批注、正常谈判付款按进度，原文件与计划金额不变', async t => {
   const db = database(t);
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await scheduleBuffer());
@@ -323,10 +323,12 @@ test('v4缓存升级后付款时间批注生效，两类谈判均更新且原文
   const liveRecords = activeData(db).records;
   assert.deepEqual(liveRecords.flatMap(record => record.plans.map(({ month, amountCents }) => ({ month, amountCents }))), plansBefore);
   assert.deepEqual(liveRecords.map(record => [record.category, record.plans[0].paidCents, record.plans[0].unpaidCents]), [
-    ['negotiated', 4000, 6000], ['negotiated_normal', 20000, 0], ['normal', 0, 30000],
+    ['negotiated', 4000, 6000], ['negotiated_normal', 0, 20000], ['normal', 0, 30000],
   ]);
   assert.deepEqual(liveRecords[0].plans[0].paymentDates, ['2026-12-02']);
-  assert.deepEqual(liveRecords[1].plans[0].paymentDates, ['2026-11-02']);
+  assert.deepEqual(liveRecords[1].plans[0].paymentDates, []);
+  assert.match(liveRecords[1].plans[0].paymentBasis, /付款进度整理/);
+  assert.equal(liveRecords[1].comments.H3, '付款时间（付款节奏跟进）：2026年11月2日');
   assert.deepEqual(versionDetails(db, 'schedule', 'payment-time').records.map(record => record.plans), liveRecords.map(record => record.plans));
   assert.deepEqual(db.prepare("SELECT * FROM file_versions WHERE id='payment-time'").get(), original);
   assert.equal(await refreshParsedVersions(db), 0);

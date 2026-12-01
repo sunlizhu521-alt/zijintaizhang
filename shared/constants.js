@@ -22,7 +22,7 @@ export const CATEGORIES = {
   monthly_budget: '正常付款-月度预算补充',
 };
 export const LEDGER_CATEGORIES = ['negotiated', 'negotiated_normal', 'normal', 'normal_unreconciled'];
-export const PARSER_VERSION = 11;
+export const PARSER_VERSION = 12;
 export const PERMISSIONS = {
   dashboard: '查看资金看板', files: '查看文件管理', upload: '上传并替换文件',
   download: '下载原始文件', export: '导出查询结果', restore: '恢复历史版本',

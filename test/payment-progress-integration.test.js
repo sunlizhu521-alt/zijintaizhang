@@ -137,3 +137,33 @@ test('历史缺进度表允许解析和恢复，已归档记录仍计未付并�
   assert.match(normal.plans[0].paymentBasis, /付款进度整理|缺少|不可用/);
   assert.equal(versionDetails(db, 'schedule', legacyId).progressSource.id, legacyId);
 });
+
+test('正常谈判付款查询及历史预览采用进度OA状态，并过滤旧缓存批注付款提示', async t => {
+  const { db, upload } = await fixture(t);
+  const book = new ExcelJS.Workbook(); await book.xlsx.load(await scheduleBuffer());
+  const negotiated = book.getWorksheet('谈判付款');
+  negotiated.getCell('J1').value = '对公付款0A流程号';
+  negotiated.addRow(['合成正常谈判供应商', '合成主体', '正常付款', 70, '否', 70, '2026-11-01', 0, 70, normalFlow]);
+  negotiated.getCell('F3').note = '部分付款待确认';
+  const uploaded = await upload('schedule', Buffer.from(await book.xlsx.writeBuffer()), '合成正常谈判付款.xlsx');
+  const parsedRecord = uploaded.parsed.records.find(record => record.category === 'negotiated_normal');
+  assert.equal(parsedRecord.plans[0].paidCents, 7000, '相同OA唯一进度为已付款，金额差异不改变状态');
+  assert.equal(uploaded.parsed.issues.some(issue => issue.recordKey === parsedRecord.key && ['PAYMENT_STATUS_UNCERTAIN', 'RULE_PAID_MISMATCH'].includes(issue.code)), false);
+
+  const oldCache = structuredClone(uploaded.parsed);
+  oldCache.records.find(record => record.key === parsedRecord.key).plans[0].paidCents = null;
+  oldCache.records.find(record => record.key === parsedRecord.key).plans[0].unpaidCents = null;
+  oldCache.issues.push({ recordKey: parsedRecord.key, sourceSheet: '谈判付款', sourceRow: 3, code: 'PAYMENT_STATUS_UNCERTAIN', message: '批注付款矛盾' },
+    { recordKey: parsedRecord.key, sourceSheet: '谈判付款', sourceRow: 3, code: 'RULE_PAID_MISMATCH', message: '按批注识别的已付合计与原台账已付不同' },
+    { recordKey: parsedRecord.key, sourceSheet: '谈判付款', sourceRow: 3, code: 'APPLICATION_PARTIAL_REVIEW', message: '部分申请需核对' });
+  db.prepare('UPDATE file_versions SET parsed_json=? WHERE id=?').run(JSON.stringify(oldCache), uploaded.id);
+  for (const data of [activeData(db), versionDetails(db, 'schedule', uploaded.id)]) {
+    const record = data.records.find(record => record.key === parsedRecord.key);
+    assert.equal(record.plans[0].paidCents, 7000);
+    assert.equal(record.paidCents, 0, '原表已付值保留');
+    assert.equal(record.comments.F3, '部分付款待确认');
+    assert.equal(data.issues.some(issue => issue.recordKey === record.key && (issue.code === 'PAYMENT_STATUS_UNCERTAIN' || /按批注识别/.test(issue.message))), false);
+    assert.ok(data.issues.some(issue => issue.recordKey === record.key && issue.code === 'APPLICATION_PARTIAL_REVIEW'));
+    assert.ok(data.issues.some(issue => issue.recordKey === record.key && /按付款进度整理识别/.test(issue.message)));
+  }
+});

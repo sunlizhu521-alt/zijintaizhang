@@ -71,12 +71,12 @@ test('explicit separate releases automatic duplicate claims, and manual merge re
   assert.equal(source.payer, '待核对');
 });
 
-test('saved coverage and payer choices survive cache refresh and apply to replaced forecast files', async t => {
+test('saved budget pool and payer choices survive cache refresh, replacement and restoration', async t => {
   const app = await appFixture(t), admin = await app.login();
   const schedule = new ExcelJS.Workbook(); await schedule.xlsx.load(await syntheticSchedule());
   schedule.getWorksheet('谈判付款').getCell('C2').value = '待核对';
   await app.upload('schedule', Buffer.from(await schedule.xlsx.writeBuffer()), admin);
-  await app.upload('shipment', await syntheticForecast(), admin);
+  const forecast = await app.upload('shipment', await syntheticForecast(), admin);
   const draft = await app.preview('monthly_budget', await workbook([
     budgetRow('合成供应商甲', 400, '2026-12-01', 'MDST-DGFK20261101001'),
     budgetRow('多家供应商', 2000, '2026-11-01'),
@@ -85,20 +85,27 @@ test('saved coverage and payer choices survive cache refresh and apply to replac
   const applied = await app.activate('monthly_budget', draft, admin, { budgetOptions: options, budgetSourceRevision: draft.data.budgetSourceRevision });
   assert.equal(applied.status, 200);
   const versionId = applied.data.version.id;
-  assert.equal(activeData(app.db).budgetSuppressed.length, 1);
+  const usage = () => activeData(app.db).budgetReconciliation.find(r => r.supplier === '多家供应商').budgetUsage;
+  assert.equal(usage().occupiedCents, 85000); assert.equal(usage().remainingCents, 115000);
+  assert.deepEqual(activeData(app.db).budgetSuppressed, []);
   assert.equal(activeData(app.db).records.find(r => r.supplier === '合成供应商甲').payer, '合成主体');
   app.db.prepare("UPDATE file_versions SET parsed_json=json_set(parsed_json,'$.parserVersion',0) WHERE id=?").run(versionId);
   assert.equal(await refreshParsedVersions(app.db), 1);
-  assert.equal(activeData(app.db).budgetSuppressed.length, 1);
+  assert.equal(usage().occupiedCents, 85000);
   assert.equal(activeData(app.db).budgetReconciliation[0].status, 'matched');
   await app.upload('shipment', await syntheticForecast(80), admin);
-  assert.equal(activeData(app.db).budgetSuppressed[0].amountCents, 8000);
+  assert.equal(usage().occupiedCents, 88000); assert.equal(usage().remainingCents, 112000);
+  const slot = (await app.request('/files', { session: admin })).data.slots.find(s => s.id === 'shipment');
+  assert.equal((await app.request('/files/shipment/restore', { method: 'POST', session: admin,
+    body: { versionId: forecast.versionId, baseRevision: slot.revision } })).status, 200);
+  await app.restart();
+  assert.equal(usage().occupiedCents, 85000); assert.equal(usage().remainingCents, 115000);
   const stored = JSON.parse(app.db.prepare('SELECT parsed_json FROM file_versions WHERE id=?').get(versionId).parsed_json);
   assert.deepEqual(stored.budgetOptions, options);
-  assert.equal(activeData(app.db).records.some(r => r.category === 'shipment'), false);
+  assert.equal(activeData(app.db).records.some(r => r.category === 'shipment'), true);
 });
 
-test('confirmed missing-payer correction is bounded by unique supplier, month and cents; coverage affects only three forecasts in the selected month', () => {
+test('payer correction stays bounded while all same-month payment sources occupy only their own month budget', () => {
   const source = row('a', { payer: '待核对', summary: '待核对' });
   const b = budget('b');
   const pending = mergeMonthlyBudgets([source], [b]);
@@ -106,112 +113,151 @@ test('confirmed missing-payer correction is bounded by unique supplier, month an
   const fixed = mergeMonthlyBudgets([source], [{ ...b, budgetOptions: { payerCorrections: ['b'] } }]);
   assert.equal(fixed.rows[0].status, 'matched'); assert.equal(fixed.records[0].payer, '主体甲'); assert.equal(source.payer, '待核对');
   assert.equal(mergeMonthlyBudgets([source, { ...source, key: 'other' }], [{ ...b, budgetOptions: { payerCorrections: ['b'] } }]).rows[0].status, 'review');
-  const forecasts = ['shipment', 'after_sales', 'unregistered'].map(category => row(category, { category, supplier: category, plans: [{ month: '2026-12', amountCents: 100 }, { month: '2027-01', amountCents: 200 }] }));
-  const aggregate = budget('all', { supplier: '综合', budgetOptions: { forecastCoverage: ['all'] } });
-  const result = mergeMonthlyBudgets([row('a'), ...forecasts], [aggregate]);
-  assert.equal(result.suppressed.length, 3); assert.equal(result.records.length, 5);
-  assert.deepEqual(result.records.filter(r => forecasts.some(f => f.key === r.key)).map(r => r.plans.map(p => p.month)), [['2027-01'], ['2027-01'], ['2027-01']]);
-  assert.equal(result.records[0].plans[0].month, '2026-12'); assert.equal(forecasts[0].plans.length, 2);
+  const payments = ['normal', 'negotiated', 'negotiated_normal', 'shipment', 'after_sales', 'unregistered'].map(category => row(category, {
+    category, supplier: category, amountCents: 600, plans: [{ month: '2026-12', amountCents: 100 },
+      { month: '2027-01', amountCents: 200 }, { month: null, amountCents: 300 }],
+  }));
+  payments.push(row('excluded', { payer: ' 瑞朗德 ', amountCents: 900000, plans: [{ month: '2026-12', amountCents: 900000 }] }));
+  const aggregate = budget('all', { supplier: '综合', amountCents: 2000, plans: [{ month: '2026-12', amountCents: 2000 }], budgetOptions: { forecastCoverage: ['all'] } });
+  const before = structuredClone(payments), result = mergeMonthlyBudgets(payments, [aggregate]);
+  assert.deepEqual(payments, before); assert.deepEqual(result.suppressed, []);
+  const usage = result.rows[0].budgetUsage;
+  assert.equal(usage.occupiedCents, 600); assert.equal(usage.remainingCents, 1400); assert.equal(usage.overrunCents, 0);
+  assert.equal(usage.details.filter(r => r.status === 'occupied').length, 6);
+  assert.equal(usage.details.find(r => r.key === 'excluded').status, 'excluded');
+  assert.equal(usage.details.some(r => r.month !== '2026-12'), false);
+  for (const payment of payments) assert.deepEqual(result.records.find(r => r.key === payment.key).plans, payment.plans);
   assert.throws(() => validateBudgetOptions({ forecastCoverage: ['missing'] }, [aggregate]), /不符/);
 });
 
-test('composite budget keeps its original amount while matched forecasts stay in covered details and other months remain counted', () => {
+test('listed budget details remain visible, only definite outside amounts consume the pool, and uncertain matches remain traceable', () => {
   const source = [
     row('normal', { amountCents: 150509650, summary: '10月货款', plans: [{ month: '2026-12', amountCents: 150509650 }] }),
     row('oldAfter', { amountCents: 1043020, summary: '10月售后', plans: [{ month: '2026-12', amountCents: 1043020 }] }),
     row('goods', { category: 'unregistered', summary: '11月货款', amountCents: 59151750,
       plans: [{ month: '2026-12', amountCents: 59151750 }, { month: '2027-01', amountCents: 900 }] }),
     row('after', { category: 'after_sales', summary: '11月售后', amountCents: 1500000, plans: [{ month: '2026-12', amountCents: 1500000 }] }),
-    row('unmatched', { category: 'shipment', supplier: '未确认供应商', amountCents: 1489200, plans: [{ month: '2026-12', amountCents: 1489200 }] }),
+    row('uncertain', { category: 'shipment', supplier: '未确认供应商', amountCents: 1489200, plans: [{ month: '2026-12', amountCents: 1489200 }] }),
   ];
   const budgets = [budget('goodsBudget', { summary: source[2].summary, amountCents: 59151750, plans: [source[2].plans[0]] }),
     budget('afterBudget', { summary: source[3].summary, amountCents: 1500000, plans: source[3].plans }),
-    budget('uncertain', { supplier: '未确认供应商', flowCode: 'MDST-DGFK20261201001', amountCents: 1489200, plans: source[4].plans }),
+    budget('uncertainBudget', { supplier: '未确认供应商', flowCode: 'MDST-DGFK20261201001', amountCents: 1489200, plans: source[4].plans }),
     budget('all', { supplier: '多家供应商', amountCents: 200000000, raw: { 申请付款金额: 2000000 },
       plans: [{ month: '2026-12', amountCents: 200000000 }], budgetOptions: { forecastCoverage: ['all'] } })];
   const before = structuredClone({ source, budgets }), result = mergeMonthlyBudgets(source, budgets);
   assert.deepEqual({ source, budgets }, before);
   assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched', 'review', 'added']);
-  assert.deepEqual(result.suppressed.map(r => r.amountCents), [59151750, 1500000, 1489200]);
-  assert.ok(result.suppressed.every(r => r.location && /不重复相加/.test(r.message)));
-  const aggregate = result.records.find(r => r.key === 'all'), goods = result.records.find(r => r.key === 'goods');
+  assert.deepEqual(result.suppressed, []);
+  const usage = result.rows.find(r => r.key === 'all').budgetUsage;
+  assert.equal(usage.budgetCents, 200000000); assert.equal(usage.occupiedCents, 151552670);
+  assert.equal(usage.remainingCents, 48447330); assert.equal(usage.overrunCents, 0); assert.equal(usage.reviewCount, 1);
+  assert.deepEqual(usage.details.map(r => r.status), ['occupied', 'occupied', 'listed', 'listed', 'review']);
+  assert.ok(usage.details.every(r => r.location && r.reason));
+  const aggregate = result.records.find(r => r.key === 'all');
   assert.equal(aggregate.amountCents, 200000000); assert.equal(aggregate.raw.申请付款金额, 2000000);
-  assert.equal(aggregate.plans[0].amountCents, 200000000);
-  assert.deepEqual(goods.plans, [source[2].plans[1]]);
-  assert.equal(result.records.find(r => r.key === 'oldAfter').plans[0].amountCents, 1043020);
+  assert.equal(aggregate.plans[0].amountCents, 48447330);
+  for (const payment of source) assert.deepEqual(result.records.find(r => r.key === payment.key).plans, payment.plans);
   const resolved = resolveProgressPayments(result.records, { available: true, rows: [] });
   const dashboard = buildDashboard(resolved.records, resolved.issues, [], { month: '2026-12' });
-  assert.equal(dashboard.summary.planCents, 351552670);
-  assert.equal(dashboard.summary.remainingCents, 351552670);
-  assert.equal(dashboard.summary.unappliedUnpaidCents, 351552670);
-  const updated = structuredClone(source);
-  updated[2].plans[0].amountCents += 1;
-  const refreshed = mergeMonthlyBudgets(updated, budgets);
-  assert.equal(refreshed.rows[0].status, 'review');
-  assert.equal(refreshed.suppressed[0].amountCents, 59151751);
-  assert.equal(refreshed.records.some(r => r.key === 'goods' && r.plans.some(p => p.month === '2026-12')), false);
-  assert.equal(refreshed.records.find(r => r.key === 'all').plans[0].amountCents, 200000000);
+  assert.equal(dashboard.summary.planCents, 262140950);
+  assert.equal(dashboard.summary.remainingCents, 262140950);
+  assert.equal(dashboard.summary.unappliedUnpaidCents, 262140950);
+  const updated = structuredClone(source); updated[2].plans[0].amountCents += 1;
+  const refreshed = mergeMonthlyBudgets(updated, budgets), refreshedUsage = refreshed.rows.find(r => r.key === 'all').budgetUsage;
+  assert.equal(refreshed.rows[0].status, 'review'); assert.equal(refreshedUsage.reviewCount, 2);
+  assert.equal(refreshedUsage.details.find(r => r.key === 'goods').status, 'review');
+  assert.equal(refreshed.records.find(r => r.key === 'goods').plans[0].amountCents, 59151751);
+  assert.equal(refreshed.records.find(r => r.key === 'all').plans[0].amountCents, 48447330);
 });
 
-test('covered forecasts do not transfer their payment or application amounts into the original composite budget', () => {
-  const paid = row('paid', { category: 'unregistered', flowCode: 'MDST-DGFK20261201001', applicationStatus: '已提交' });
+test('already paid outside payments occupy their full plan amount without moving payment or application evidence into the pool', () => {
+  const paid = row('paid', { category: 'unregistered', supplier: '已支付供应商', flowCode: 'MDST-DGFK20261201001', applicationStatus: '已提交' });
   const applied = row('applied', { category: 'shipment', supplier: '已申请供应商', applicationStatus: '已提交' });
   const total = 50000;
-  const budgets = [budget('paidBudget', { flowCode: paid.flowCode }), budget('appliedBudget', { supplier: applied.supplier }),
+  const budgets = [budget('appliedBudget', { supplier: applied.supplier }),
     budget('all', { supplier: '多家供应商', amountCents: total, plans: [{ month: '2026-12', amountCents: total }], budgetOptions: { forecastCoverage: ['all'] } })];
   const merged = mergeMonthlyBudgets([paid, applied], budgets);
+  const usage = merged.rows.find(r => r.key === 'all').budgetUsage;
+  assert.equal(usage.occupiedCents, 12345); assert.equal(usage.remainingCents, 37655);
   const resolved = resolveProgressPayments(merged.records, { available: true, rows: [{ flowCode: paid.flowCode,
     supplier: paid.supplier, payer: paid.payer, amountCents: paid.amountCents, status: '已付款' }] });
   const dashboard = buildDashboard(resolved.records, resolved.issues, [], { month: '2026-12' });
-  assert.equal(dashboard.summary.planCents, total);
-  assert.equal(dashboard.summary.paidCents, 0);
-  assert.equal(dashboard.summary.remainingCents, total);
-  assert.equal(dashboard.summary.appliedUnpaidCents, 0);
-  assert.equal(dashboard.summary.unappliedUnpaidCents, total);
-  assert.equal(resolved.records.length, 1);
-  assert.equal(resolved.records[0].plans[0].unpaidCents, total);
-  assert.equal(merged.suppressed.length, 2);
+  assert.equal(dashboard.summary.planCents, 62345);
+  assert.equal(dashboard.summary.paidCents, 12345);
+  assert.equal(dashboard.summary.remainingCents, 50000);
+  assert.equal(dashboard.summary.appliedUnpaidCents, 12345);
+  assert.equal(dashboard.summary.unappliedUnpaidCents, 37655);
+  const remaining = resolved.records.find(r => r.key === 'all').plans[0];
+  assert.equal(remaining.paidCents, 0); assert.equal(remaining.unpaidCents, 37655);
+  assert.deepEqual(merged.suppressed, []);
 });
 
-test('zero budgets are retained and covered details never subtract from or constrain the original budget amount', () => {
-  for (const [detailAmount, aggregateAmount] of [[0, 0], [12345, 0], [20000, 10000], [-1, 10000], [null, 10000]]) {
+test('zero and exhausted pools retain zero records, overages stay visible, and negative or unknown amounts await review', () => {
+  for (const [detailAmount, aggregateAmount, occupied, remaining, overrun, review] of [
+    [0, 0, 0, 0, 0, 0], [12345, 0, 12345, 0, 12345, 0], [20000, 10000, 20000, 0, 10000, 0],
+    [-1, 10000, 0, 10000, 0, 1], [null, 10000, 0, 10000, 0, 1],
+  ]) {
     const source = row('source', { category: 'unregistered', amountCents: detailAmount, plans: [{ month: '2026-12', amountCents: detailAmount }] });
-    const detail = budget('detail', { amountCents: detailAmount, plans: source.plans });
     const aggregate = budget('all', { supplier: '综合', amountCents: aggregateAmount, plans: [{ month: '2026-12', amountCents: aggregateAmount }], budgetOptions: { forecastCoverage: ['all'] } });
-    const before = structuredClone({ source, detail, aggregate }), result = mergeMonthlyBudgets([source], [detail, aggregate]);
-    assert.deepEqual({ source, detail, aggregate }, before);
-    assert.equal(result.records.length, 1);
-    assert.equal(result.records[0].plans[0].amountCents, aggregateAmount);
-    assert.equal(result.suppressed.length, 1);
-    assert.equal(result.suppressed[0].amountCents, detailAmount);
-    assert.equal(result.issues.length, 0);
+    const before = structuredClone({ source, aggregate }), result = mergeMonthlyBudgets([source], [aggregate]);
+    assert.deepEqual({ source, aggregate }, before); assert.equal(result.records.length, 2);
+    const usage = result.rows[0].budgetUsage;
+    assert.deepEqual([usage.occupiedCents, usage.remainingCents, usage.overrunCents, usage.reviewCount], [occupied, remaining, overrun, review]);
+    assert.equal(result.records.find(r => r.key === 'all').amountCents, aggregateAmount);
+    assert.equal(result.records.find(r => r.key === 'all').plans[0].amountCents, remaining);
+    assert.deepEqual(result.records.find(r => r.key === 'source').plans, source.plans);
+    assert.equal(usage.details[0].status, review ? 'review' : 'occupied');
   }
 });
 
-test('a composite budget explicitly merged into a covered forecast does not add the forecast back', () => {
-  const detail = row('detail', { category: 'unregistered' });
-  const composite = row('composite', { category: 'shipment', supplier: '综合', amountCents: 50000,
-    plans: [{ month: '2026-12', amountCents: 50000 }] });
-  const aggregate = budget('all', { supplier: '综合', amountCents: 50000, plans: composite.plans,
-    budgetOptions: { forecastCoverage: ['all'] } });
-  aggregate.manualDecision = { mode: 'merge', targetId: budgetTargets([composite])[0].targetId, budgetFingerprint: budgetFingerprint(aggregate) };
-  const result = mergeMonthlyBudgets([detail, composite], [budget('detailBudget'), aggregate]);
-  assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched']);
-  assert.equal(result.records.length, 0);
-  assert.deepEqual(result.suppressed.map(r => r.amountCents), [detail.amountCents, composite.amountCents]);
+test('ambiguous duplicate OA records do not consume an allowance before budget matching is resolved', () => {
+  const sources = [row('a', { flowCode: 'MDST-DGFK20261201001' }), row('b', { flowCode: 'MDST-DGFK20261201001' })];
+  const aggregate = budget('all', { supplier: '综合', amountCents: 100000, plans: [{ month: '2026-12', amountCents: 100000 }], budgetOptions: { forecastCoverage: ['all'] } });
+  const result = mergeMonthlyBudgets(sources, [budget('listed', { flowCode: sources[0].flowCode }), aggregate]);
+  const usage = result.rows.find(r => r.key === 'all').budgetUsage;
+  assert.equal(usage.occupiedCents, 0); assert.equal(usage.remainingCents, 100000); assert.equal(usage.reviewCount, 2);
+  assert.ok(usage.details.every(r => r.status === 'review'));
 });
 
-test('a composite budget manually merged into a different month preserves the selected source month and amount', () => {
-  const detail = row('detail', { category: 'unregistered' });
-  const january = row('january', { supplier: '综合', amountCents: 50000,
-    plans: [{ month: '2027-01', amountCents: 50000 }] });
-  const aggregate = budget('all', { supplier: '综合', amountCents: 50000,
-    plans: [{ month: '2026-12', amountCents: 50000 }], budgetOptions: { forecastCoverage: ['all'] } });
-  aggregate.manualDecision = { mode: 'merge', targetId: budgetTargets([january])[0].targetId, budgetFingerprint: budgetFingerprint(aggregate) };
-  const result = mergeMonthlyBudgets([detail, january], [budget('detailBudget'), aggregate]);
-  assert.deepEqual(result.rows.map(r => r.status), ['matched', 'matched']);
-  assert.equal(result.suppressed.length, 1);
-  assert.deepEqual(result.records.flatMap(r => r.plans), january.plans);
+test('manual merge does not treat an unselected identical forecast candidate as new outside spending', () => {
+  const normal = row('normal', { supplier: '缦德莱', summary: '货款', amountCents: 1489200,
+    sourceSheet: '正常付款', sourceRow: 65, plans: [{ month: '2026-12', amountCents: 1489200 }] });
+  const forecast = row('forecast', { supplier: normal.supplier, summary: normal.summary, amountCents: normal.amountCents,
+    category: 'unregistered', slotId: 'unregistered', sourceSheet: '预估', sourceRow: 3, plans: structuredClone(normal.plans) });
+  const listed = budget('listed', { supplier: normal.supplier, summary: normal.summary, amountCents: normal.amountCents,
+    sourceRow: 37, plans: structuredClone(normal.plans) });
+  listed.manualDecision = { mode: 'merge', targetId: budgetTargets([normal])[0].targetId, budgetFingerprint: budgetFingerprint(listed) };
+  const pool = budget('all', { supplier: '多家供应商', amountCents: 200000000,
+    plans: [{ month: '2026-12', amountCents: 200000000 }], budgetOptions: { forecastCoverage: ['all'] } });
+  const before = structuredClone({ normal, forecast, listed, pool });
+  const result = mergeMonthlyBudgets([normal, forecast], [listed, pool]);
+  assert.deepEqual({ normal, forecast, listed, pool }, before);
+  assert.equal(result.rows[0].status, 'matched');
+  const usage = result.rows.find(r => r.key === 'all').budgetUsage;
+  assert.deepEqual(usage.details.map(r => [r.key, r.status]), [['normal', 'listed'], ['forecast', 'review']]);
+  assert.equal(usage.occupiedCents, 0); assert.equal(usage.remainingCents, 200000000); assert.equal(usage.reviewCount, 1);
+  assert.equal(result.records.length, 3);
+  assert.deepEqual(result.records.find(r => r.key === 'normal').plans, normal.plans);
+  assert.deepEqual(result.records.find(r => r.key === 'forecast').plans, forecast.plans);
+  assert.equal(result.records.find(r => r.key === 'all').plans[0].amountCents, 200000000);
+});
+
+test('multiple allowances in one month and a manually merged allowance require review instead of guessing allocation', () => {
+  const source = row('source');
+  const pools = ['poolA', 'poolB'].map(key => budget(key, { supplier: key, amountCents: 50000,
+    plans: [{ month: '2026-12', amountCents: 50000 }], budgetOptions: { forecastCoverage: [key] } }));
+  const result = mergeMonthlyBudgets([source], pools);
+  for (const pool of result.rows) {
+    assert.equal(pool.budgetUsage.occupiedCents, 0); assert.equal(pool.budgetUsage.remainingCents, 50000);
+    assert.ok(pool.budgetUsage.reviewCount > 0);
+  }
+  const composite = row('composite', { category: 'shipment', supplier: '综合', amountCents: 50000, plans: [{ month: '2027-01', amountCents: 50000 }] });
+  const aggregate = budget('all', { supplier: '综合', amountCents: 50000, plans: [{ month: '2026-12', amountCents: 50000 }], budgetOptions: { forecastCoverage: ['all'] } });
+  aggregate.manualDecision = { mode: 'merge', targetId: budgetTargets([composite])[0].targetId, budgetFingerprint: budgetFingerprint(aggregate) };
+  const merged = mergeMonthlyBudgets([source, composite], [aggregate]);
+  assert.equal(merged.rows[0].status, 'matched'); assert.ok(merged.rows[0].budgetUsage.reviewCount > 0);
+  assert.equal(merged.rows[0].budgetUsage.occupiedCents, 0);
+  assert.deepEqual(merged.records.flatMap(r => r.plans), [...source.plans, ...composite.plans]);
 });
 
 test('month activation, conflict checks, restoration, persistence, permissions and exact export are consistent', async t => {
