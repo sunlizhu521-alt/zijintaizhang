@@ -47,8 +47,12 @@ function queries(db, { group, q, page: requestedPage }) {
   const params = [firstSheet, lastSheet, text, text.length >= 3 ? 1 : 0, text, code];
   const total = db.prepare(`SELECT count(*) AS count FROM udi_lookup_rows ${match}`).get(...params).count;
   const page = Math.min(Number(requestedPage || 1), Math.max(1, Math.ceil(total / UDI_PAGE_SIZE)));
+  const fields = UDI_GROUPS[group].fields;
   const rows = db.prepare(`SELECT data_json FROM udi_lookup_rows ${match} ORDER BY sheet, source_row LIMIT ? OFFSET ?`)
-    .all(...params, UDI_PAGE_SIZE, (page - 1) * UDI_PAGE_SIZE).map(row => JSON.parse(row.data_json));
+    .all(...params, UDI_PAGE_SIZE, (page - 1) * UDI_PAGE_SIZE).map(row => {
+      const { sheet, row: sourceRow, ...values } = JSON.parse(row.data_json);
+      return { sheet, row: sourceRow, ...Object.fromEntries(fields.map(({ key }) => [key, values[key] ?? ''])) };
+    });
   return { rows, total, page, pageSize: UDI_PAGE_SIZE };
 }
 
@@ -72,13 +76,13 @@ function validatedRows(body) {
     const data = { sheet: sheet.id, row: row.row };
     const textKeys = [];
     const codeKeys = [];
-    for (const { key, partial } of sheet.fields) {
+    for (const { key, partial, searchable = true } of sheet.fields) {
       const value = row[key];
       if (!Object.hasOwn(row, key) || typeof value !== 'string' || value.length > UDI_MAX_VALUE_LENGTH) {
         throw fail(422, '查询字段缺失或格式无效。');
       }
       data[key] = value.trim();
-      if (data[key]) (partial ? textKeys : codeKeys).push(partial ? lookupKey(value) : barcodeKey(value));
+      if (searchable && data[key]) (partial ? textKeys : codeKeys).push(partial ? lookupKey(value) : barcodeKey(value));
     }
     if (!textKeys.length && !codeKeys.length) throw fail(422, '查询数据包含空白记录。');
     counts.set(sheet.id, counts.get(sheet.id) + 1);

@@ -7,7 +7,7 @@ import './udi-lookup.css';
 
 const descriptions = {
   udi: '证书对应型号、SKU、EAN 码、UDI 或 Basic UDI',
-  upc: 'UPC-A 码、SKU、证书或备案型号、EAN 码',
+  upc: '产品名称、型号、SKU、内部品号、UPC-A 或 EAN 码',
 };
 
 export default function UdiLookup() {
@@ -20,6 +20,7 @@ export default function UdiLookup() {
   const status = useResource('/udi/status', refresh);
   const results = useResource(search ? `/udi/lookup?${queryString(search)}` : null, refresh);
   const fields = UDI_GROUPS[group].fields;
+  const showSource = group === 'udi';
 
   function submit(event) {
     event.preventDefault();
@@ -52,21 +53,21 @@ export default function UdiLookup() {
             placeholder={descriptions[group]} onChange={event => setInput(event.target.value)} />
           <button type="submit" className="primary">查询</button>
         </div>
-        <small>型号和 SKU 可输入部分内容，条码请输入完整值。</small>
+        <small>{showSource ? '型号和 SKU 可输入部分内容，条码请输入完整值。' : '产品名称、型号和 SKU 支持关键词查询，条码和内部品号请输入完整值。'}</small>
       </form>
       {search && <section className="udi-results" aria-label="查询结果" aria-busy={results.loading}>
         {results.loading ? <Loading /> : results.error ? <ErrorNotice error={results.error} /> :
           results.data && (results.data.rows.length ? <>
-            <div className="table-wrap"><table role="table" aria-label={UDI_GROUPS[group].label}>
-              <thead role="rowgroup"><tr role="row">{fields.map(field => <th key={field.key} scope="col">{field.label}</th>)}<th scope="col">来源工作表</th></tr></thead>
+            <div className="table-wrap"><table className={showSource ? undefined : 'udi-upc-table'} role="table" aria-label={UDI_GROUPS[group].label}>
+              <thead role="rowgroup"><tr role="row">{fields.map(field => <th key={field.key} scope="col">{field.label}</th>)}{showSource && <th scope="col">来源工作表</th>}</tr></thead>
               <tbody role="rowgroup">{results.data.rows.map(record => <tr role="row" key={`${record.sheet}:${record.row}`}>
                 {fields.map(field => <td role="cell" key={field.key}>
                   <span className="udi-field-label" aria-hidden="true">{field.label}</span>
-                  <span className={field.partial ? '' : 'udi-code'}>{record[field.key] || '—'}</span>
+                  <span className={!field.partial && field.searchable !== false ? 'udi-code' : undefined}>{record[field.key] || '—'}</span>
                 </td>)}
-                <td role="cell"><span className="udi-field-label" aria-hidden="true">来源工作表</span>
+                {showSource && <td role="cell"><span className="udi-field-label" aria-hidden="true">来源工作表</span>
                   <span className="udi-source">{UDI_SHEETS.find(sheet => sheet.id === record.sheet).name}<small>第 {record.row} 行</small></span>
-                </td>
+                </td>}
               </tr>)}</tbody>
             </table></div>
             <Pager page={results.data.page} size={results.data.pageSize} total={results.data.total}

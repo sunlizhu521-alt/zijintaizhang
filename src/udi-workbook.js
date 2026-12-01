@@ -88,7 +88,22 @@ function valueOf(cell) {
   return String(cell.v);
 }
 
-function extractSheet(sheet, definition) {
+function requesterDateOf(cell, date1904) {
+  if (cell?.t === 'n' && XLSX.SSF.is_date(cell.z || '')) {
+    const date = XLSX.SSF.parse_date_code(cell.v, { date1904 });
+    if (date) return [date.y, date.m, date.d].map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-');
+  }
+  return valueOf(cell).replace(/(?<!\d)(\d{4}|\d{2})[.\/-年](\d{1,2})[.\/-月](\d{1,2})日?(?!\d)/g, (original, y, m, d) => {
+    const year = Number(y.length === 2 ? '20' + y : y);
+    const month = Number(m);
+    const day = Number(d);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+      ? date.toISOString().slice(0, 10) : original;
+  });
+}
+
+function extractSheet(sheet, definition, date1904) {
   const cells = sheet['!data'] || [];
   if (cells.length > MAX_SHEET_ROW) throw new Error('工作表超出 Excel 行数上限。');
   const header = cells.slice(0, 8).findIndex(row => row?.some(cell =>
@@ -96,10 +111,10 @@ function extractSheet(sheet, definition) {
   ));
   if (header < 0) throw new Error(`${definition.name}缺少表头。`);
   const headers = cells[header].map(cell => typeof cell?.v === 'string' ? barcodeKey(cell.v) : '');
-  const columns = definition.fields.map(({ key, label, headers: aliases }) => {
+  const columns = definition.fields.map(({ key, label, headers: aliases, searchable = true }) => {
     const matches = headers.flatMap((name, column) => aliases.some(alias => name === barcodeKey(alias)) ? [column] : []);
     if (matches.length !== 1) throw new Error(`${definition.name}的「${label}」列缺失或重复。`);
-    return { key, column: matches[0] };
+    return { key, column: matches[0], searchable };
   });
   const records = [];
   const mergesByColumn = new Map(columns.map(({ column }) => [column, []]));
@@ -111,12 +126,13 @@ function extractSheet(sheet, definition) {
   for (let row = header + 1; row < cells.length; row++) {
     const record = { sheet: definition.id, row: row + 1 };
     let populated = false;
-    for (const { key, column } of columns) {
+    for (const { key, column, searchable } of columns) {
       const range = mergesByColumn.get(column).find(merge => row > merge.s.r && row <= merge.e.r);
-      const value = valueOf(cells[row]?.[column] ?? (range ? cells[range.s.r]?.[column] : undefined));
+      const cell = cells[row]?.[column] ?? (range ? cells[range.s.r]?.[column] : undefined);
+      const value = key === 'requesterDate' ? requesterDateOf(cell, date1904) : valueOf(cell);
       if (value.length > UDI_MAX_VALUE_LENGTH) throw new Error(`${definition.name}第 ${row + 1} 行的查询字段太长。`);
       record[key] = value;
-      populated ||= Boolean(value);
+      populated ||= searchable && Boolean(value);
     }
     if (populated) records.push(record);
     if (records.length > UDI_MAX_ROWS) throw new Error('查询记录超过 10,000 条。');
@@ -141,7 +157,7 @@ export function parseUdiWorkbook(bytes) {
   }
   const records = UDI_SHEETS.flatMap(definition => {
     if (!workbook.SheetNames.includes(definition.name)) throw new Error(`缺少工作表「${definition.name}」。`);
-    return extractSheet(workbook.Sheets[definition.name], definition);
+    return extractSheet(workbook.Sheets[definition.name], definition, Boolean(workbook.Workbook?.WBProps?.date1904));
   });
   if (records.length > UDI_MAX_ROWS) throw new Error('查询记录超过 10,000 条。');
   return records;

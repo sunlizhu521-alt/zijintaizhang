@@ -13,12 +13,21 @@ const udiFields = [
   { key: 'basicUdi', label: 'Basic UDI', headers: ['Basic UDI', '欧洲Basic UDI(CE、ukca资质使用)'] },
 ];
 const upcFields = [
-  { key: 'upc', label: 'UPC-A 码', headers: ['UPC-A码'] },
-  { key: 'sku', label: '内部 SKU', headers: ['内部产品SKU(产品部命名大货)'], partial: true },
-  { key: 'platformSku', label: '平台 SKU', headers: ['平台SKU(运营特殊需求)'], partial: true },
-  { key: 'model', label: '资质证书 / 检测报告型号', headers: ['资质证书/检测报告规格型号'], partial: true },
-  { key: 'registeredModel', label: '注册备案型号', headers: ['注册备案型号'], partial: true },
-  { key: 'ean', label: 'EAN 码', headers: ['EAN码'] },
+  { key: 'productName', label: '产品名称（中文）', headers: ['产品名称（中文）'], partial: true },
+  { key: 'description', label: 'Product Description（产品描述）', headers: ['Product Description（产品描述）'], partial: true },
+  { key: 'language', label: 'Language', headers: ['Language'], searchable: false },
+  { key: 'brand', label: 'Brand Name品牌名称', headers: ['Brand Name品牌名称'], searchable: false },
+  { key: 'industry', label: 'Industry工业', headers: ['Industry工业'], searchable: false },
+  { key: 'packagingLevel', label: 'Packaging Level', headers: ['Packaging Level'], searchable: false },
+  { key: 'model', label: '资质证书/检测报告规格型号', headers: ['资质证书/检测报告规格型号'], partial: true },
+  { key: 'salesPlatform', label: '销售途径/平台', headers: ['销售途径/平台'], searchable: false },
+  { key: 'productNumber', label: '内部产品品号', headers: ['内部产品品号'] },
+  { key: 'sku', label: '内部产品SKU（产品部命名大货）', headers: ['内部产品SKU（产品部命名大货）'], partial: true },
+  { key: 'platformSku', label: '平台SKU（运营特殊需求）', headers: ['平台SKU（运营特殊需求）'], partial: true },
+  { key: 'usage', label: '使用描述', headers: ['使用描述'], searchable: false },
+  { key: 'upc', label: 'UPC-A码', headers: ['UPC-A码'] },
+  { key: 'ean', label: 'EAN码', headers: ['EAN码'] },
+  { key: 'requesterDate', label: '需求人/日期', headers: ['需求人/日期'], searchable: false },
 ];
 export const UDI_SHEETS = [
   { id: 1, name: '1-瑞朗德DI信息表', group: 'udi', fields: udiFields },

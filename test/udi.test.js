@@ -12,19 +12,24 @@ function workbookBytes(bookType, { missingSheet, missingField } = {}) {
   const workbook = XLSX.utils.book_new();
   for (const definition of UDI_SHEETS) {
     if (definition.id === missingSheet) continue;
-    const headers = definition.fields.map(field => field.headers.at(-1));
+    const headers = definition.fields.map(field => field.key === 'brand' ? 'Brand \nName品牌名称' : field.headers.at(-1));
     if (definition.id === missingField) headers[1] = '其他列';
     const barcode = definition.group === 'upc' ? '001234567890' : '（01）00123456789012';
     const values = definition.group === 'upc'
-      ? [barcode, 'Model-X', 'SKU-X', '报告-X', '注册-X', 123]
-      : ['Model-X', '000ZX', 123, barcode, 'TEST-BASIC'];
+      ? { productName: '合成产品', description: 'Synthetic Description', language: 'English', brand: 'Testbrand',
+        industry: 'General', packagingLevel: 'Each', model: '报告-X', salesPlatform: '合成平台', productNumber: '000590',
+        sku: 'Model-X', platformSku: 'SKU-X', usage: '合成使用描述', upc: barcode, ean: 123, requesterDate: '合成申请人 26.11.7' }
+      : { model: 'Model-X', sku: '000ZX', ean: 123, udi: barcode, basicUdi: 'TEST-BASIC' };
+    const record = values => definition.fields.map(field => values[field.key]);
     const sheet = XLSX.utils.aoa_to_sheet([
       ['合成说明区不应进入查询'], ['序号', ...headers, '备注'],
-      [1, ...values, '合成备注不应进入查询'], [2, undefined, '第二条'],
+      [1, ...record(values), '合成备注不应进入查询'], [2, ...record({ sku: '第二条', requesterDate: '合成申请人 4.15' })],
+      [null, ...record({ industry: 'General', packagingLevel: 'Each' })],
     ]);
     const eanColumn = 1 + definition.fields.findIndex(field => field.key === 'ean');
     sheet[XLSX.utils.encode_cell({ r: 2, c: eanColumn })].z = '0000000000000';
-    sheet['!merges'] = [XLSX.utils.decode_range('B3:B4')];
+    const mergedColumn = 1 + definition.fields.findIndex(field => field.key === (definition.group === 'upc' ? 'upc' : 'model'));
+    sheet['!merges'] = [{ s: { r: 2, c: mergedColumn }, e: { r: 3, c: mergedColumn } }];
     XLSX.utils.book_append_sheet(workbook, sheet, definition.name);
   }
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['合成无关工作表']]), '其它');
@@ -40,6 +45,10 @@ test('XLS and XLSX retain identifiers, source rows and narrow data fields', () =
     assert.deepEqual(rows[1], { sheet: 1, row: 4, model: 'Model-X', sku: '第二条', ean: '', udi: '', basicUdi: '' });
     assert.equal(rows[6].upc, '001234567890');
     assert.equal(rows[7].upc, '001234567890');
+    assert.equal(rows[6].brand, 'Testbrand');
+    assert.equal(rows[6].requesterDate, '合成申请人 2026-11-07');
+    assert.equal(rows[7].requesterDate, '合成申请人 4.15');
+    assert.equal(rows[6].productNumber, '000590');
   }
   assert.throws(() => parseUdiWorkbook(workbookBytes('xlsx', { missingSheet: 4 })), /缺少工作表/);
   assert.throws(() => parseUdiWorkbook(workbookBytes('xlsx', { missingField: 2 })), /SKU.*缺失/);
@@ -85,8 +94,14 @@ test('anonymous lookup and a single authorized editor across replacement and res
   assert.equal((await lookup('udi', '(01)00123456789012')).data.total, 3);
   assert.equal((await lookup('upc', '001234567890')).data.total, 2);
   assert.equal((await lookup('upc', '1234567890')).data.total, 0);
-  assert.equal((await lookup('upc', '注册-X')).data.total, 1);
+  assert.equal((await lookup('upc', '报告-X')).data.total, 1);
+  assert.equal((await lookup('upc', '合成产品')).data.total, 1);
+  assert.equal((await lookup('upc', 'sYnThEtIc DeSc')).data.total, 1);
+  assert.equal((await lookup('upc', '000590')).data.total, 1);
+  assert.equal((await lookup('upc', '590')).data.total, 0);
+  assert.equal((await lookup('upc', 'Testbrand')).data.total, 0);
   assert.equal((await lookup('upc', 'TEST-BASIC')).data.total, 0);
+  assert.deepEqual((await lookup('upc', '合成产品')).data.rows[0], rows[6]);
 
   assert.equal((await replace(editor)).status, 409);
   assert.equal((await replace(editor, { body: { baseRevision: 1, rows: [...rows, rows[0]] } })).status, 422);
