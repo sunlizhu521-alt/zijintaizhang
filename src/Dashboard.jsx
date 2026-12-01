@@ -42,6 +42,10 @@ export default function Dashboard({ user }) {
       {can(user, 'upload') && <button className="text-button" onClick={() => detail('review')}>预估录入</button>}
     </div></section>
     <ErrorNotice error={rangeError || error} />
+    {!rangeError && view === 'ledger' && <>
+      <nav className="tabs ledger-tabs" aria-label="台账页签">{tabs.map(([id, label]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}</nav>
+      {tab === 'review' && <ManualEstimates user={user} month={filters.from} refresh={refresh} onSaved={() => setRefresh(value => value + 1)} />}
+    </>}
     {rangeError ? null : loading ? <Loading /> : data && (view === 'brief' ? <>
       <section className="kpi-grid" aria-label="期间资金指标">{[
         ['期间计划', summary.planCents, 'blue', 'monthly'], ['台账已付', summary.paidCents, 'green', 'monthly'],
@@ -55,12 +59,11 @@ export default function Dashboard({ user }) {
       {table}
       <section className="panel"><div className="section-heading"><h2>付款明细</h2><div className="download-actions"><DashboardDownload options={{ exportView: 'payments' }} /><button className="text-button" onClick={() => detail('applied')}>查看全部 →</button></div></div><PaymentRecordsTable records={data.records} summary={summary} size={10} reviewCount={summary.applicationReviewCount} onReview={() => detail('review')} /></section>
     </> : <>
-      <nav className="tabs ledger-tabs" aria-label="台账页签">{tabs.map(([id, label]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}</nav>
       {tab === 'monthly' && table}
       {tab === 'suppliers' && <section className="panel"><div className="section-heading"><h2>供应商明细 <span className="count">{data.supplierGroups?.length || 0} 家</span></h2><div className="download-actions"><span className="unit-label">万元</span><DashboardDownload options={{ exportView: 'suppliers' }} /></div></div><SupplierTable groups={data.supplierGroups || []} /></section>}
       {tab === 'applied' && <section className="panel"><div className="section-heading"><h2>付款明细</h2><div className="download-actions"><span className="unit-label">万元</span><DashboardDownload options={{ exportView: 'payments' }} /></div></div><PaymentRecordsTable records={data.records} summary={summary} reviewCount={summary.applicationReviewCount} onReview={() => detail('review')} /></section>}
       {tab === 'pending' && <><PaymentTable table={data.pendingPaymentTable} records={data.pendingRecords || []} pending /><section className="panel"><div className="section-heading"><h2>时间待定明细</h2><div className="download-actions"><span className="unit-label">万元 · 跟随供应商筛选</span><DashboardDownload options={{ exportView: 'pending-suppliers' }} /></div></div><SupplierTable exportView="pending-suppliers" groups={data.pendingSupplierGroups || []} /></section></>}
-      {tab === 'review' && <><ManualEstimates user={user} month={filters.from} refresh={refresh} onSaved={() => setRefresh(value => value + 1)} /><section className="panel"><div className="section-heading"><h2>待核对供应商</h2><div className="download-actions"><span className="unit-label">万元 · 原台账金额</span><DashboardDownload options={{ exportView: 'review' }} /></div></div><ReviewTable groups={data.reviewSuppliers || []} /></section><section className="panel"><div className="section-heading"><h2>待核对事项 <span className="count">{data.reviewIssues?.length || 0}</span></h2><DashboardDownload options={{ exportView: 'issues' }} /></div><IssuesTable issues={data.reviewIssues} /></section>{!!data.notices?.length && <section className="panel"><div className="download-actions"><DashboardDownload label="下载普通提示" options={{ exportView: 'notices' }} /></div><InformationNotes issues={data.notices} /></section>}</>}
+      {tab === 'review' && <><section className="panel"><div className="section-heading"><h2>待核对供应商</h2><div className="download-actions"><span className="unit-label">万元 · 原台账金额</span><DashboardDownload options={{ exportView: 'review' }} /></div></div><ReviewTable groups={data.reviewSuppliers || []} /></section><section className="panel"><div className="section-heading"><h2>待核对事项 <span className="count">{data.reviewIssues?.length || 0}</span></h2><DashboardDownload options={{ exportView: 'issues' }} /></div><IssuesTable issues={data.reviewIssues} /></section>{!!data.notices?.length && <section className="panel"><div className="download-actions"><DashboardDownload label="下载普通提示" options={{ exportView: 'notices' }} /></div><InformationNotes issues={data.notices} /></section>}</>}
     </>)}
   </div></DashboardDownloadContext.Provider>;
 }
