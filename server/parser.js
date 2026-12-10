@@ -183,7 +183,12 @@ function headersOf(sheet) {
       for (let number = rowNumber + 1; number <= lastHeaderRow; number++) {
         sheet.getRow(number).eachCell({ includeEmpty: false }, (cell, column) => {
           const label = textOf(cell);
-          if (label) byColumn.set(column, { label, name: normalize(label), column });
+          if (label) {
+            const parent = byColumn.get(column);
+            // 保留上层付款月份，供跨月调整的分期与月支付列对应。
+            const monthGroup = parent?.monthGroup ?? parent?.name.match(/^(\d{4}年\d{1,2}月)付款$/)?.[1];
+            byColumn.set(column, { label, name: normalize(label), column, ...(monthGroup ? { monthGroup } : {}) });
+          }
         });
       }
       return { rowNumber: lastHeaderRow, headers: [...byColumn.values()].sort((a, b) => a.column - b.column) };
@@ -414,7 +419,11 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
           if (state === 'none' && !hasFormula && textOf(cell) === '' && !comment) continue;
           const value = money(header.column);
           if (value === null) continue;
-          const installment = { month: parseDate(header.name)?.month ?? null, amountCents: value, sourceCell: cell.address, comment, state };
+          let month = parseDate(header.name)?.month ?? null;
+          const groupMonth = parseDate(header.monthGroup)?.month;
+          // 已能对应的历史计划保持原月；旧分期日期无对应计划时，采用明确的上层月份。
+          if (month && !plans.some(plan => plan.month === month) && groupMonth && plans.some(plan => plan.month === groupMonth)) month = groupMonth;
+          const installment = { month, amountCents: value, sourceCell: cell.address, comment, state };
           applicationInstallments.push(installment);
           if (state !== 'none') installments.push(installment);
         }

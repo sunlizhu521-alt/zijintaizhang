@@ -49,6 +49,42 @@ function seedVersion(db, id, slotId, content, selectedSheets, current = true, pa
     .run(id, '2026-11-01T00:00:00.000Z', '合成上传人', slotId);
 }
 
+test('第12版双层分期表头升级当前及历史缓存，恢复后归属正确且原文件不变', async t => {
+  const db = database(t), book = new ExcelJS.Workbook();
+  await book.xlsx.load(await scheduleBuffer({ progress: true }));
+  const sheet = book.getWorksheet('谈判付款');
+  sheet.spliceRows(2, 0, []);
+  for (let column = 1; column <= 9; column++) sheet.mergeCells(1, column, 2, column);
+  sheet.getCell('H1').value = '2026年12月支付';
+  sheet.getCell('J1').value = '2026年12月付款';
+  sheet.getCell('J2').value = '2026年11月23日';
+  sheet.getCell('J3').value = 100;
+  sheet.getCell('J3').note = '申请日期（付款节奏跟进）：2026年11月26日\n付款时间（付款节奏跟进）：2026年12月3日';
+  const content = Buffer.from(await book.xlsx.writeBuffer());
+  for (const [id, current] of [['month-group-history', false], ['month-group-current', true]]) {
+    seedVersion(db, id, 'schedule', content, ['谈判付款', '正常付款', '付款进度整理'], current, 12);
+  }
+  const originals = db.prepare('SELECT * FROM file_versions ORDER BY id').all();
+  assert.equal(await refreshParsedVersions(db), 2);
+  assert.deepEqual(db.prepare('SELECT * FROM file_versions ORDER BY id').all(), originals);
+  const check = records => {
+    const data = buildDashboard(records.filter(record => record.category === 'negotiated'), [], [], { from: '2026-12', to: '2026-12' });
+    assert.equal(data.summary.planCents, 10000);
+    assert.equal(data.summary.paidCents, 10000);
+    assert.equal(data.summary.remainingCents, 0);
+    assert.equal(data.summary.uncertainCount, 0);
+    assert.deepEqual(data.records[0].plans[0].paymentDates, ['2026-12-03']);
+    assert.equal(data.records[0].applicationInstallments[0].month, '2026-12');
+    assert.equal(data.records[0].raw['2026年11月23日'], 100);
+  };
+  check(activeData(db).records);
+  check(versionDetails(db, 'schedule', 'month-group-history').records);
+  const revision = listSlots(db).find(slot => slot.id === 'schedule').revision;
+  restoreVersion(db, 'schedule', 'month-group-history', revision, { actor: '合成验收用户' });
+  check(activeData(db).records);
+  assert.equal(await refreshParsedVersions(db), 0);
+});
+
 test('第10版日期紧接支付的批注重算当前及历史缓存，恢复后金额确定且原文件不变', async t => {
   const db = database(t);
   const book = new ExcelJS.Workbook();
