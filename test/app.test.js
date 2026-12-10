@@ -31,7 +31,9 @@ test('分期批注经上传持久化、父子汇总及导出后已付未付一�
   const query = '?from=2026-11&to=2026-11';
   const dashboard = (await f.request(`/dashboard${query}`, { session: admin })).data;
   const total = dashboard.paymentTable.rows.find(row => row.id === 'total');
-  assert.deepEqual(total.cells['2026-11'], { paidCents: 35000, unpaidCents: 51000, totalCents: 86000, uncertainCount: 0, unappliedUnpaidCents: 51000 });
+  assert.deepEqual(total.cells['2026-11'], { paidCents: 35000, unpaidCents: 51000, totalCents: 86000,
+    paymentReviewCents: 0, uncertainCount: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 51000,
+    applicationReviewCents: 0, applicationReviewCount: 0 });
   const negotiated = dashboard.records.find(row => row.category === 'negotiated');
   assert.equal(negotiated.selectedPaidCents, 15000);
   assert.equal(negotiated.selectedUnpaidCents, 45000);
@@ -123,6 +125,59 @@ test('申请批注按金额格逐批统计，跨月汇总、导出、重启和�
   assert.deepEqual((await read()).paymentTable, data.paymentTable);
 });
 
+test('上传后已确认与两类待核对金额分别汇总，API、下载下钻及重启保持同一口径', async t => {
+  const f = await appFixture(t), admin = await f.login();
+  const source = new ExcelJS.Workbook(); await source.xlsx.load(await syntheticSchedule());
+  const negotiated = source.getWorksheet('谈判付款');
+  negotiated.getCell('P1').value = '2026年11月2日';
+  negotiated.getCell('P2').value = 150;
+  negotiated.getCell('P2').note = '11月5日-已付部分';
+  const normal = source.getWorksheet('正常付款');
+  normal.getCell('L1').value = '是否提交付款申请单';
+  normal.getCell('L3').value = '部分提交';
+  await f.upload('schedule', Buffer.from(await source.xlsx.writeBuffer()), admin);
+  await f.upload('shipment', await syntheticForecast(10), admin);
+  const query = '?from=2026-11&to=2026-12';
+  const data = (await f.request(`/dashboard${query}`, { session: admin })).data;
+  assert.equal(data.summary.planCents, 151000);
+  assert.equal(data.summary.paidCents, 20000);
+  assert.equal(data.summary.remainingCents, 71000);
+  assert.equal(data.summary.paymentReviewCents, 60000);
+  assert.equal(data.summary.uncertainCount, 1);
+  assert.equal(data.summary.applicationReviewCents, 30000);
+  assert.equal(data.summary.applicationReviewCount, 1);
+  const aggregate = data.paymentTable.rows.find(row => row.id === 'total');
+  for (const totals of [...Object.values(aggregate.cells), aggregate.period]) {
+    assert.equal(totals.totalCents, totals.paidCents + totals.unpaidCents + totals.paymentReviewCents);
+    assert.equal(totals.unpaidCents, totals.appliedUnpaidCents + totals.unappliedUnpaidCents + totals.applicationReviewCents);
+  }
+  assert.equal(data.records.find(row => row.category === 'negotiated').selectedPlans[0].paidCents, null);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load((await f.request(`/dashboard/export${query}`, { session: admin })).bytes);
+  const monthly = book.getWorksheet('月度付款汇总'), totalRow = rowByLabel(monthly, '总合计');
+  assert.equal(valueByHeader(monthly, totalRow, '所选期间已付（元）'), 200);
+  assert.equal(valueByHeader(monthly, totalRow, '所选期间未付（元）'), 710);
+  assert.equal(valueByHeader(monthly, totalRow, '所选期间付款待核对金额（元）'), 600);
+  assert.equal(valueByHeader(monthly, totalRow, '所选期间申请待核对金额（元）'), 300);
+  const review = book.getWorksheet('金额待核对明细');
+  assert.equal(review.rowCount, 3);
+  assert.deepEqual(review.getRows(2, 2).map(row => valueByHeader(review, row.number, '核对类型')), ['付款状态待核对', '申请状态待核对']);
+  assert.equal(valueByHeader(review, 2, '原记录已付（元）'), '待核对');
+  assert.equal(valueByHeader(review, 3, '原记录未付（元）'), 300);
+  const download = await f.request(`/dashboard/export${query}&exportView=drilldown&table=monthly&rowId=total&detailMonth=2026-11&measure=paymentReviewCents`, { session: admin });
+  assert.equal(download.status, 200);
+  const drill = new ExcelJS.Workbook(); await drill.xlsx.load(download.bytes);
+  const drillRows = drill.getWorksheet('付款金额明细');
+  assert.equal(drillRows.rowCount, 3, '一笔业务明细加合计行');
+  assert.equal(valueByHeader(drillRows, 2, '供应商'), '合成供应商甲');
+  assert.equal(valueByHeader(drillRows, 2, '已付（元）'), '待核对');
+  assert.equal(valueByHeader(drillRows, 2, '付款待核对金额（元）'), 600);
+  await f.restart();
+  const refreshed = (await f.request(`/dashboard${query}`, { session: admin })).data;
+  assert.deepEqual(refreshed.summary, data.summary);
+  assert.deepEqual(refreshed.paymentTable, data.paymentTable);
+});
+
 
 test('正常付款预估日期经上传归月，六项子类含预估、下钻筛选和导出一致', async t => {
   const f = await appFixture(t);
@@ -141,7 +196,9 @@ test('正常付款预估日期经上传归月，六项子类含预估、下钻�
   assert.equal(normal.label, '正常付款');
   assert.deepEqual(normal.categories, ['negotiated_normal', 'normal', 'normal_unreconciled', 'shipment', 'after_sales', 'unregistered']);
   assert.equal(normal.cells['2026-11'].totalCents, 5000);
-  assert.deepEqual(normal.cells['2027-01'], { paidCents: 20000, unpaidCents: 0, totalCents: 20000, uncertainCount: 0, unappliedUnpaidCents: 0 });
+  assert.deepEqual(normal.cells['2027-01'], { paidCents: 20000, unpaidCents: 0, totalCents: 20000,
+    paymentReviewCents: 0, uncertainCount: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 0,
+    applicationReviewCents: 0, applicationReviewCount: 0 });
   assert.equal(data.pendingPaymentTable.rows.find(row => row.id === 'normal_group').cells.pending.unpaidCents, 30000);
   const forecast = data.paymentTable.rows.find(row => row.id === 'shipment');
   assert.equal(forecast.parentId, 'normal_group');
@@ -439,7 +496,8 @@ test('筛选导出可重新读取，时间待定中文显示，无 Table/隐藏�
   assert.match(response.headers.get('content-type'), /spreadsheetml/);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(response.bytes);
-  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), ['月度付款汇总', '时间待定付款汇总', '筛选明细', '时间待定明细', '付款明细', '统计口径', '待核对', '普通提示']);
+  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), ['月度付款汇总', '时间待定付款汇总', '筛选明细', '时间待定明细',
+    '金额待核对明细', '时间待定金额待核对', '付款明细', '统计口径', '待核对', '普通提示']);
   const monthly = workbook.getWorksheet('月度付款汇总');
   const pending = workbook.getWorksheet('时间待定付款汇总');
   assert.ok(!monthly.getRow(1).values.some(value => String(value).includes('时间待定')));

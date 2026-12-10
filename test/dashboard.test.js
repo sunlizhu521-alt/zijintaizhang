@@ -27,6 +27,55 @@ function record(key, category, plans, extra = {}) {
 }
 const plan = (month, amountCents, paidCents = 0) => ({ month, amountCents, paidCents, unpaidCents: paidCents === null ? null : amountCents - paidCents });
 
+test('单笔未知不覆盖已确认月度与供应商金额，付款待核对和申请待核对各自下分', () => {
+  const records = [
+    record('r1', 'normal', [plan('2026-12', 100, 40)], { applicationStatus: '已提交' }),
+    record('r2', 'normal', [plan('2026-12', 200)], { applicationStatus: '未提交' }),
+    record('r3', 'normal', [plan('2026-12', 300, 100)], { applicationStatus: '部分提交' }),
+    record('r4', 'negotiated', [plan('2026-12', 400, null), plan(null, 50, null)]),
+  ];
+  const data = buildDashboard(records, [], [], { month: '2026-12' });
+  assert.equal(data.summary.planCents, 1000);
+  assert.equal(data.summary.paidCents, 140);
+  assert.equal(data.summary.remainingCents, 460);
+  assert.equal(data.summary.paymentReviewCents, 400);
+  assert.equal(data.summary.uncertainCount, 1);
+  assert.equal(data.summary.appliedUnpaidCents, 60);
+  assert.equal(data.summary.unappliedUnpaidCents, 200);
+  assert.equal(data.summary.applicationReviewCents, 200);
+  assert.equal(data.summary.applicationReviewCount, 1);
+  assert.equal(data.monthlyTrend[0].paidCents, 140);
+  assert.equal(data.monthlyTrend[0].unpaidCents, 460);
+  assert.equal(data.monthlyTrend[0].paymentReviewCents, 400);
+  assert.equal(data.supplierGroups[0].unpaidCents, 460);
+  assert.equal(data.supplierGroups[0].paymentReviewCents, 400);
+  assert.equal(data.topSuppliers[0].unpaidCents, 460, '同供应商已有确认未付仍参与排名');
+  assert.equal(data.topSuppliers[0].paymentReviewCents, 400);
+  const cells = data.paymentTable.rows.find(row => row.id === 'total').cells['2026-12'];
+  assert.equal(cells.totalCents, cells.paidCents + cells.unpaidCents + cells.paymentReviewCents);
+  assert.equal(cells.unpaidCents, cells.appliedUnpaidCents + cells.unappliedUnpaidCents + cells.applicationReviewCents);
+  assert.equal(data.records.find(row => row.key === 'r4').selectedPaidCents, null);
+  assert.equal(data.records.find(row => row.key === 'r3').selectedAppliedUnpaidCents, null);
+  assert.equal(data.pendingPaymentTable.rows.find(row => row.id === 'total').cells.pending.paymentReviewCents, 50);
+  const filtered = buildDashboard(records, [], [], { month: '2026-12', category: 'normal' });
+  assert.equal(filtered.summary.paymentReviewCents, 0);
+  assert.equal(filtered.summary.applicationReviewCents, 200);
+  assert.equal(filtered.summary.planCents, 600);
+});
+
+test('单记录跨月部分未知仍保留逐记录null，期间已确认部分独立累计', () => {
+  const data = buildDashboard([record('mixed', 'normal', [plan('2026-12', 100, 40), plan('2027-01', 200, null)], { applicationStatus: '已提交' })]);
+  assert.equal(data.records[0].selectedPaidCents, null);
+  assert.equal(data.records[0].selectedUnpaidCents, null);
+  assert.equal(data.records[0].selectedAppliedUnpaidCents, null);
+  assert.equal(data.records[0].selectedUnappliedUnpaidCents, 0);
+  assert.equal(data.summary.paidCents, 40);
+  assert.equal(data.summary.remainingCents, 60);
+  assert.equal(data.summary.appliedUnpaidCents, 60);
+  assert.equal(data.summary.paymentReviewCents, 200);
+  assert.equal(data.summary.applicationReviewCount, 0);
+});
+
 test('期间KPI含三种预估且仅按筛选计划统计，原台账累计不混入', () => {
   const records = [
     record('r1', 'negotiated', [plan('2026-11', 100, 40), plan('2026-12', 200, 50)], { paidCents: 80, remainingCents: 220 }),
@@ -157,8 +206,8 @@ test('正常付款部分申请即使有OA仍待核对，不推算申请额，未
   assert.equal(data.summary.remainingCents, 70);
   assert.equal(data.summary.applicationReviewCents, 70);
   assert.equal(data.summary.applicationReviewCount, 1);
-  assert.equal(data.summary.appliedUnpaidCents, null);
-  assert.equal(data.summary.unappliedUnpaidCents, null);
+  assert.equal(data.summary.appliedUnpaidCents, 0);
+  assert.equal(data.summary.unappliedUnpaidCents, 0);
   assert.equal(data.records[0].selectedAppliedUnpaidCents, null);
   assert.equal(data.records[0].selectedUnappliedUnpaidCents, null);
   assert.equal(data.appliedUnpaidRecords.length, 0);
@@ -171,19 +220,23 @@ test('正常付款部分申请即使有OA仍待核对，不推算申请额，未
   const unknown = buildDashboard([record('u1', 'negotiated', [{ ...plan('2026-11', 200, null),
     sourceComment: '申请日期（付款节奏跟进）：2026年11月2日' }], { applicationStatus: '未提交' })]);
   assert.equal(unknown.summary.planCents, 200);
-  assert.equal(unknown.summary.paidCents, null);
-  assert.equal(unknown.summary.remainingCents, null);
-  assert.equal(unknown.summary.appliedUnpaidCents, null);
+  assert.equal(unknown.summary.paidCents, 0);
+  assert.equal(unknown.summary.remainingCents, 0);
+  assert.equal(unknown.summary.appliedUnpaidCents, 0);
+  assert.equal(unknown.summary.paymentReviewCents, 200);
+  assert.equal(unknown.summary.applicationReviewCount, 0);
   assert.equal(unknown.summary.uncertainCount, 1);
-  assert.equal(unknown.monthlyTrend[0].unpaidCents, null);
+  assert.equal(unknown.monthlyTrend[0].unpaidCents, 0);
+  assert.equal(unknown.monthlyTrend[0].paymentReviewCents, 200);
   assert.equal(unknown.topSuppliers.length, 0);
-  assert.equal(unknown.supplierGroups[0].paidCents, null);
+  assert.equal(unknown.supplierGroups[0].paidCents, 0);
+  assert.equal(unknown.supplierGroups[0].paymentReviewCents, 200);
   assert.equal(unknown.records[0].selectedAppliedUnpaidCents, null);
   assert.equal(unknown.records[0].selectedUnappliedUnpaidCents, 0);
   const unknownUnapplied = buildDashboard([record('u2', 'negotiated', [plan('2026-11', 200, null)])]);
   assert.equal(unknownUnapplied.records[0].selectedAppliedUnpaidCents, 0);
   assert.equal(unknownUnapplied.records[0].selectedUnappliedUnpaidCents, null);
-  assert.equal(unknownUnapplied.summary.unappliedUnpaidCents, null);
+  assert.equal(unknownUnapplied.summary.unappliedUnpaidCents, 0);
 });
 
 test('逐笔申请未付拆分保留已付清零、有效零和冲减金额，合计与期间汇总一致', () => {
@@ -274,8 +327,8 @@ test('供应商聚合、Top10及跨年月度趋势均服从同一范围，更新
   assert.equal(data.supplierGroups[0].unpaidCents, 20);
   assert.equal(data.pendingSupplierGroups[0].amountCents, 5000);
   assert.deepEqual(data.monthlyTrend, [
-    { month: '2026-12', totalCents: 6600, paidCents: 0, unpaidCents: 6600, uncertainCount: 0 },
-    { month: '2027-01', totalCents: 300, paidCents: 60, unpaidCents: 240, uncertainCount: 0 },
+    { month: '2026-12', totalCents: 6600, paidCents: 0, unpaidCents: 6600, paymentReviewCents: 0, uncertainCount: 0 },
+    { month: '2027-01', totalCents: 300, paidCents: 60, unpaidCents: 240, paymentReviewCents: 0, uncertainCount: 0 },
   ]);
   assert.equal(data.updatedAt, slots[0].updatedAt);
 });

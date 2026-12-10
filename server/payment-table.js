@@ -15,7 +15,7 @@ const rows = [
   leaf('monthly_budget', 'normal_group', 1),
   { id: 'total', label: '总合计', parentId: null, depth: 0, categories: Object.keys(CATEGORIES) },
 ];
-const emptyCell = () => ({ paidCents: 0, unpaidCents: 0, totalCents: 0, uncertainCount: 0 });
+const emptyCell = () => ({ paidCents: 0, unpaidCents: 0, totalCents: 0, paymentReviewCents: 0, uncertainCount: 0 });
 
 function add(a, b) {
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(a + b)) {
@@ -29,26 +29,31 @@ export function paymentPlanTotals(plans) {
   for (const plan of plans) {
     result.totalCents = add(result.totalCents, plan.amountCents);
     if (plan.paidCents == null || plan.unpaidCents == null) {
-      result.paidCents = result.unpaidCents = null;
+      result.paymentReviewCents = add(result.paymentReviewCents, plan.amountCents);
       result.uncertainCount++;
     } else {
       if (add(plan.paidCents, plan.unpaidCents) !== plan.amountCents) {
         throw Object.assign(new Error('月度已付加未付与计划金额不一致，请重新解析文件。'), { status: 422 });
       }
-      if (result.paidCents !== null) result.paidCents = add(result.paidCents, plan.paidCents);
-      if (result.unpaidCents !== null) result.unpaidCents = add(result.unpaidCents, plan.unpaidCents);
+      result.paidCents = add(result.paidCents, plan.paidCents);
+      result.unpaidCents = add(result.unpaidCents, plan.unpaidCents);
     }
   }
   return result;
 }
 
 export function paymentTableTotals(plans) {
-  let unappliedUnpaidCents = 0;
+  let appliedUnpaidCents = 0, unappliedUnpaidCents = 0, applicationReviewCents = 0, applicationReviewCount = 0;
   for (const plan of plans) {
-    if (plan.unappliedUnpaidCents == null) unappliedUnpaidCents = null;
-    else if (unappliedUnpaidCents !== null) unappliedUnpaidCents = add(unappliedUnpaidCents, plan.unappliedUnpaidCents);
+    if (plan.appliedUnpaidCents != null) appliedUnpaidCents = add(appliedUnpaidCents, plan.appliedUnpaidCents);
+    if (plan.unappliedUnpaidCents != null) unappliedUnpaidCents = add(unappliedUnpaidCents, plan.unappliedUnpaidCents);
+    if (plan.paidCents != null && plan.unpaidCents != null &&
+      (plan.appliedUnpaidCents == null || plan.unappliedUnpaidCents == null)) {
+      applicationReviewCents = add(applicationReviewCents, plan.unpaidCents);
+      applicationReviewCount++;
+    }
   }
-  return { ...paymentPlanTotals(plans), unappliedUnpaidCents };
+  return { ...paymentPlanTotals(plans), appliedUnpaidCents, unappliedUnpaidCents, applicationReviewCents, applicationReviewCount };
 }
 
 export function buildPaymentTable(records, months, slots) {

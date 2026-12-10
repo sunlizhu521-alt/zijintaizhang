@@ -25,9 +25,9 @@ test('父子表仅汇总叶子，正常付款包含预估，期间排除时间�
   assert.deepEqual(data.paymentTable.months, ['2026-11', '2026-12']);
   assert.deepEqual(data.pendingPaymentTable.months, ['pending']);
   assert.equal(rowOf(data, 'forecast_group'), undefined);
-  assert.deepEqual(rowOf(data, 'normal_group').cells['2026-11'], { paidCents: 800, unpaidCents: 100, totalCents: 900, uncertainCount: 0, unappliedUnpaidCents: 100 });
-  assert.deepEqual(rowOf(data, 'total').cells['2026-11'], { paidCents: 1200, unpaidCents: 700, totalCents: 1900, uncertainCount: 0, unappliedUnpaidCents: 700 });
-  assert.deepEqual(rowOf(data, 'total').period, { paidCents: 1200, unpaidCents: 900, totalCents: 2100, uncertainCount: 0, unappliedUnpaidCents: 900 });
+  assert.deepEqual(rowOf(data, 'normal_group').cells['2026-11'], { paidCents: 800, unpaidCents: 100, totalCents: 900, uncertainCount: 0, paymentReviewCents: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 100, applicationReviewCents: 0, applicationReviewCount: 0 });
+  assert.deepEqual(rowOf(data, 'total').cells['2026-11'], { paidCents: 1200, unpaidCents: 700, totalCents: 1900, uncertainCount: 0, paymentReviewCents: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 700, applicationReviewCents: 0, applicationReviewCount: 0 });
+  assert.deepEqual(rowOf(data, 'total').period, { paidCents: 1200, unpaidCents: 900, totalCents: 2100, uncertainCount: 0, paymentReviewCents: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 900, applicationReviewCents: 0, applicationReviewCount: 0 });
   assert.equal(rowOf(data, 'total').cells.pending, undefined);
   assert.equal(data.pendingPaymentTable.rows.find(row => row.id === 'total').cells.pending.totalCents, 90);
   assert.equal(rowOf(data, 'shipment').parentId, 'normal_group');
@@ -58,7 +58,7 @@ test('待定表独立于月份范围，跨年、自选月份、类别和其他�
     assert.deepEqual(data.paymentTable.months, ['2027-01']);
     assert.equal(rowOf(data, 'total').period.totalCents, 200);
     assert.deepEqual(data.pendingPaymentTable.rows.find(row => row.id === 'total').cells.pending,
-      { paidCents: 20, unpaidCents: 30, totalCents: 50, uncertainCount: 0, unappliedUnpaidCents: 30 });
+      { paidCents: 20, unpaidCents: 30, totalCents: 50, uncertainCount: 0, paymentReviewCents: 0, appliedUnpaidCents: 0, unappliedUnpaidCents: 30, applicationReviewCents: 0, applicationReviewCount: 0 });
   }
   const pendingZero = buildDashboard(records, [], slots, { category: 'shipment', from: '2028-01' });
   assert.equal(pendingZero.paymentTable.hasRecords, false);
@@ -72,15 +72,41 @@ test('待定表独立于月份范围，跨年、自选月份、类别和其他�
   assert.equal(buildDashboard([record('normal', [plan('2026-12', 0)])], [], slots).pendingPaymentTable.hasRecords, false);
 });
 
-test('不明确的月内已付只影响相关月份和父项，不把未知当零；负金额与安全边界保留', () => {
+test('不明确的付款单独计入待核对，已确认金额持续汇总；负金额与安全边界保留', () => {
   const data = buildDashboard([record('negotiated', [plan('2026-11', 100, null), plan('2026-12', -50, -50)])], [], slots);
-  assert.deepEqual(rowOf(data, 'total').cells['2026-11'], { paidCents: null, unpaidCents: null, totalCents: 100, uncertainCount: 1, unappliedUnpaidCents: null });
+  assert.deepEqual(rowOf(data, 'total').cells['2026-11'], { paidCents: 0, unpaidCents: 0, totalCents: 100, uncertainCount: 1, paymentReviewCents: 100, appliedUnpaidCents: 0, unappliedUnpaidCents: 0, applicationReviewCents: 0, applicationReviewCount: 0 });
   assert.equal(rowOf(data, 'total').cells['2026-12'].paidCents, -50);
   assert.equal(rowOf(data, 'total').period.totalCents, 50);
-  assert.equal(rowOf(data, 'total').period.paidCents, null);
+  assert.equal(rowOf(data, 'total').period.paidCents, -50);
+  assert.equal(rowOf(data, 'total').period.paymentReviewCents, 100);
   assert.equal(rowOf(data, 'normal_group').period.paidCents, 0);
   assert.throws(() => paymentPlanTotals([plan('2026-11', Number.MAX_SAFE_INTEGER), plan('2026-11', 1)]), /安全计算/);
   assert.throws(() => paymentPlanTotals([{ amountCents: 10, paidCents: 5, unpaidCents: 6 }]), /不一致/);
+});
+
+test('付款待核对与申请待核对互不重复，零额和负额分别保留笔数及安全整数校验', () => {
+  const plans = [
+    { ...plan('2026-12', 100, 40), appliedUnpaidCents: 60, unappliedUnpaidCents: 0 },
+    { ...plan('2026-12', 200), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', 300, null), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', -50, null), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', 0, null), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', -20), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', 0), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+  ];
+  const result = paymentTableTotals(plans);
+  assert.deepEqual(result, { totalCents: 530, paidCents: 40, unpaidCents: 240, paymentReviewCents: 250,
+    uncertainCount: 3, appliedUnpaidCents: 60, unappliedUnpaidCents: 0, applicationReviewCents: 180, applicationReviewCount: 3 });
+  assert.equal(result.totalCents, result.paidCents + result.unpaidCents + result.paymentReviewCents);
+  assert.equal(result.unpaidCents, result.appliedUnpaidCents + result.unappliedUnpaidCents + result.applicationReviewCents);
+  assert.equal(plans[2].paidCents, null, '只变聚合，不补写单笔未知值');
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.throws(() => paymentPlanTotals([plan('2026-12', -max, -max), plan('2026-12', max, null), plan('2026-12', 1, null)]), /安全计算/);
+  assert.throws(() => paymentTableTotals([
+    { ...plan('2026-12', -max), appliedUnpaidCents: -max, unappliedUnpaidCents: 0 },
+    { ...plan('2026-12', max), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+    { ...plan('2026-12', 1), appliedUnpaidCents: null, unappliedUnpaidCents: null },
+  ]), /安全计算/);
 });
 
 test('未提交申请单金额按每期未申请且未付汇总，父子、期间、待定及明细一致', () => {
@@ -119,24 +145,27 @@ test('未提交申请单金额按每期未申请且未付汇总，父子、期�
   assert.equal(paymentTableTotals([]).unappliedUnpaidCents, 0);
 });
 
-test('部分申请或未付未知按月保留待核对，已付清和真实零值不误报，跨月冲减不消除未知', () => {
+test('部分申请或付款未知分开汇总，跨月冲减为零仍保留待核对笔数', () => {
   const partial = { ...record('normal', [plan('2026-11', 100), plan('2026-12', -100), plan('2027-01', 20, 20), plan(null, 0)]), applicationStatus: '部分提交' };
   const data = buildDashboard([partial], [], slots);
   const total = rowOf(data, 'total');
   assert.deepEqual(data.records[0].selectedPlans.map(p => p.unappliedUnpaidCents), [null, null, 0]);
-  assert.equal(total.cells['2026-11'].unappliedUnpaidCents, null);
-  assert.equal(total.cells['2026-12'].unappliedUnpaidCents, null);
+  assert.equal(total.cells['2026-11'].unappliedUnpaidCents, 0);
+  assert.equal(total.cells['2026-11'].applicationReviewCents, 100);
+  assert.equal(total.cells['2026-12'].unappliedUnpaidCents, 0);
+  assert.equal(total.cells['2026-12'].applicationReviewCents, -100);
   assert.equal(total.cells['2027-01'].unappliedUnpaidCents, 0);
-  assert.equal(total.period.unappliedUnpaidCents, null);
-  assert.equal(data.summary.unappliedUnpaidCents, null);
-  assert.equal(data.summary.appliedUnpaidCents, null);
-  assert.equal(data.summary.applicationReviewCount, 1);
+  assert.equal(total.period.unappliedUnpaidCents, 0);
+  assert.equal(data.summary.unappliedUnpaidCents, 0);
+  assert.equal(data.summary.appliedUnpaidCents, 0);
+  assert.equal(data.summary.applicationReviewCents, 0);
+  assert.equal(data.summary.applicationReviewCount, 2);
   assert.equal(data.records[0].selectedUnappliedUnpaidCents, null);
   assert.equal(data.records[0].selectedAppliedUnpaidCents, null);
   assert.ok(data.issues.some(issue => issue.code === 'APPLICATION_PARTIAL_REVIEW'));
   assert.equal(data.pendingPaymentTable.rows.find(row => row.id === 'total').cells.pending.unappliedUnpaidCents, 0);
   const unknown = record('normal', [plan('2026-11', 100, null)]);
-  assert.equal(rowOf(buildDashboard([unknown], [], slots), 'total').period.unappliedUnpaidCents, null);
+  assert.equal(rowOf(buildDashboard([unknown], [], slots), 'total').period.unappliedUnpaidCents, 0);
   assert.equal(rowOf(buildDashboard([{ ...unknown, applicationStatus: '已提交' }], [], slots), 'total').period.unappliedUnpaidCents, 0);
   assert.throws(() => paymentTableTotals([{ ...plan('2026-11', 0), unappliedUnpaidCents: Number.MAX_SAFE_INTEGER },
     { ...plan('2026-11', 0), unappliedUnpaidCents: 1 }]), /安全计算/);
@@ -169,9 +198,10 @@ test('资金台账汇总保留零值和未知金额，来源类别筛选不混�
   const data = buildDashboard(records, [], slots);
   const ledger = rowOf(data, 'normal_ledger');
   assert.equal(ledger.cells['2026-11'].totalCents, 100);
-  assert.equal(ledger.cells['2026-11'].paidCents, null);
+  assert.equal(ledger.cells['2026-11'].paidCents, 0);
+  assert.equal(ledger.cells['2026-11'].paymentReviewCents, 100);
   assert.equal(ledger.period.totalCents, 350);
-  assert.equal(ledger.period.unpaidCents, null);
+  assert.equal(ledger.period.unpaidCents, 230);
   const filtered = buildDashboard(records, [], slots, { category: 'normal', from: '2026-11', to: '2026-11' });
   assert.equal(rowOf(filtered, 'normal_ledger').period.totalCents, 0);
   assert.equal(rowOf(filtered, 'normal_ledger').period.unpaidCents, 0);
@@ -193,10 +223,10 @@ test('导出的月度及待定汇总保留未提交申请单金额、真实零�
     assert.ok(column > 0 && row, `${sheetName} ${label} ${header}`);
     return row.getCell(column).value;
   };
-  assert.equal(value('月度付款汇总', '总合计', '2026-11未提交申请单金额（元）'), '待核对');
+  assert.equal(value('月度付款汇总', '总合计', '2026-11未提交申请单金额（元）'), 40.99);
   assert.equal(value('月度付款汇总', '正常付款', '2026-11未提交申请单金额（元）'), 40.99);
   assert.equal(value('月度付款汇总', '总合计', '2026-12未提交申请单金额（元）'), 0);
-  assert.equal(value('月度付款汇总', '总合计', '所选期间未提交申请单金额（元）'), '待核对');
-  assert.equal(value('时间待定付款汇总', '总合计', '时间待定未提交申请单金额（元）'), '待核对');
+  assert.equal(value('月度付款汇总', '总合计', '所选期间未提交申请单金额（元）'), 40.99);
+  assert.equal(value('时间待定付款汇总', '总合计', '时间待定未提交申请单金额（元）'), 0.3);
   assert.equal(value('时间待定付款汇总', '正常付款', '时间待定未提交申请单金额（元）'), 0.3);
 });

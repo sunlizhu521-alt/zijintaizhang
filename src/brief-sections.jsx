@@ -23,7 +23,7 @@ export function SupplierSearch({ options, value, onChange }) {
   </div>;
 }
 
-export function Trend({ months, pending }) {
+export function Trend({ months, pending, onReview }) {
   if (pending || !months.length) return <p className="brief-empty">{pending ? '时间待定记录暂无月度走势' : '暂无月度数据'}</p>;
   const values = months.flatMap(month => {
     const amounts = [month.paidCents, month.unpaidCents].filter(value => value != null);
@@ -57,7 +57,7 @@ export function Trend({ months, pending }) {
         </g>;
       })}
     </g>; })}
-  </svg></div>{months.some(month => month.paidCents == null || month.unpaidCents == null) && <p className="muted compact-empty">待核对金额暂不绘入柱形</p>}</>;
+  </svg></div>{months.some(month => month.uncertainCount > 0) && <div className="amount-review-links" aria-label="月度待核对金额">{months.filter(month => month.uncertainCount > 0).map(month => <button className="text-button" key={month.month} onClick={() => onReview?.(month.month)}>{monthText(month.month)} · 付款待核对 {moneyInWan(month.paymentReviewCents)} 万元（{month.uncertainCount} 笔）→</button>)}<span className="unit-label">柱形只含已确认金额</span></div>}</>;
 }
 
 export function PaymentRecordsTable({ records = [], summary, size = 20, reviewCount = 0, onReview }) {
@@ -66,7 +66,7 @@ export function PaymentRecordsTable({ records = [], summary, size = 20, reviewCo
   return <>{!records.length ? <p className="brief-empty">暂无付款记录</p> : <><div className="table-wrap brief-scroll-table payment-records-scroll"><table aria-label="付款明细"><thead><tr><th>供应商</th><th>分类</th><th>总金额（万元）</th><th>已申请未付（万元）</th><th>未申请金额（万元）</th><th>是否提交申请单</th><th>付款 OA 号</th><th>节点</th></tr></thead><tbody>{records.slice((page - 1) * size, page * size).map(record => <tr key={record.key}>
     <td>{record.supplier || '—'}</td><td>{CATEGORIES[record.category]}</td><td>{moneyInWan(record.selectedPlanCents)}</td><td>{moneyInWan(record.selectedAppliedUnpaidCents)}</td><td>{moneyInWan(record.selectedUnappliedUnpaidCents)}</td>
     <td><span className="tag neutral">{({ applied: '已提交', unapplied: '未提交', partial: '部分已提交', review: '待核对' })[record.applicationState] || '—'}</span><span className="application-basis" title={record.applicationBasis}>{['negotiated', 'negotiated_normal'].includes(record.category) ? '依据分期批注' : `原表：${record.applicationStatus || '—'}`}</span></td><td>{record.flowCode || '—'}</td><td>{record.currentNode || '—'}</td>
-  </tr>)}</tbody><tfoot><tr><th colSpan={2}>筛选合计</th><td>{moneyInWan(summary.planCents)}</td><td>{moneyInWan(summary.appliedUnpaidCents)}</td><td>{moneyInWan(summary.unappliedUnpaidCents)}</td><td colSpan={3}>全部 {records.length} 条</td></tr></tfoot></table></div><Pager page={page} total={records.length} size={size} onChange={setPage} /></>}{reviewCount > 0 && <p className="application-review-note">{reviewCount} 条申请金额待核对 <button className="text-button" onClick={onReview}>查看 →</button></p>}</>;
+  </tr>)}</tbody><tfoot><tr><th colSpan={2}>筛选合计</th><td>{moneyInWan(summary.planCents)}</td><td>{moneyInWan(summary.appliedUnpaidCents)}</td><td>{moneyInWan(summary.unappliedUnpaidCents)}</td><td colSpan={3}>全部 {records.length} 条</td></tr></tfoot></table></div><Pager page={page} total={records.length} size={size} onChange={setPage} /></>}{reviewCount > 0 && <p className="application-review-note">{reviewCount} 笔申请金额待核对 <button className="text-button" onClick={onReview}>查看 →</button></p>}</>;
 }
 
 export function ReviewTable({ groups }) {

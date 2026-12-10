@@ -104,9 +104,10 @@ function scopedRecord(record, plans) {
     applicationBasis: selectedPlans.map(plan => `${plan.month || '时间待定'}：${plan.applicationBasis}`).join('\n'),
     applicationEvidence, applicationDates: [...new Set(selectedPlans.flatMap(plan => plan.applicationDates))],
     selectedPlans, selectedPlanCents: totals.totalCents,
-    selectedPaidCents: totals.paidCents, selectedUnpaidCents: totals.unpaidCents,
+    selectedPaidCents: totals.uncertainCount ? null : totals.paidCents,
+    selectedUnpaidCents: totals.uncertainCount ? null : totals.unpaidCents,
     selectedAppliedUnpaidCents: sumApplicationAmounts(selectedPlans, 'appliedUnpaidCents'),
-    selectedUnappliedUnpaidCents: totals.unappliedUnpaidCents };
+    selectedUnappliedUnpaidCents: sumApplicationAmounts(selectedPlans, 'unappliedUnpaidCents') };
 }
 
 function supplierGroups(records) {
@@ -122,7 +123,8 @@ function supplierGroups(records) {
   return [...grouped.values()].map(group => {
     const totals = paymentPlanTotals(group.records.flatMap(record => record.selectedPlans));
     group.months.sort((a, b) => a === null ? 1 : b === null ? -1 : a.localeCompare(b));
-    return { ...group, amountCents: totals.totalCents, paidCents: totals.paidCents, unpaidCents: totals.unpaidCents, uncertainCount: totals.uncertainCount };
+    return { ...group, amountCents: totals.totalCents, paidCents: totals.paidCents, unpaidCents: totals.unpaidCents,
+      paymentReviewCents: totals.paymentReviewCents, uncertainCount: totals.uncertainCount };
   });
 }
 
@@ -150,15 +152,13 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}, m
   const selectedRecords = select(monthMatches);
   const pendingRecords = pending ? selectedRecords : select(month => month === null);
   const plans = selectedRecords.flatMap(record => record.selectedPlans);
-  const totals = paymentPlanTotals(plans);
+  const totals = paymentTableTotals(plans);
   const applicationReviewRecords = selectedRecords.filter(record => record.selectedPlans.some(plan => plan.applicationState === 'review' && plan.unappliedUnpaidCents === null));
   const summary = {
     planCents: totals.totalCents, paidCents: totals.paidCents, remainingCents: totals.unpaidCents,
-    appliedUnpaidCents: sumApplicationAmounts(plans, 'appliedUnpaidCents'),
-    unappliedUnpaidCents: paymentTableTotals(plans).unappliedUnpaidCents,
-    applicationReviewCount: applicationReviewRecords.length,
-    applicationReviewCents: paymentPlanTotals(applicationReviewRecords.flatMap(record => record.selectedPlans)
-      .filter(plan => plan.applicationState === 'review' && plan.unappliedUnpaidCents === null)).unpaidCents,
+    appliedUnpaidCents: totals.appliedUnpaidCents, unappliedUnpaidCents: totals.unappliedUnpaidCents,
+    applicationReviewCount: totals.applicationReviewCount, applicationReviewCents: totals.applicationReviewCents,
+    paymentReviewCents: totals.paymentReviewCents,
     uncertainCount: totals.uncertainCount,
     forecastCents: { shipment: 0, after_sales: 0, unregistered: 0, ...(records.some(r => r.category === 'monthly_budget') ? { monthly_budget: 0 } : {}) },
     pendingPlanCents: 0, pendingForecastCents: { shipment: 0, after_sales: 0, unregistered: 0, ...(records.some(r => r.category === 'monthly_budget') ? { monthly_budget: 0 } : {}) },
@@ -234,7 +234,7 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}, m
     pendingSupplierGroups: pending ? groups : supplierGroups(pendingRecords),
     topSuppliers: supplierGroups(selectedRecords.filter(record => !record.manualEstimate)).filter(group => group.unpaidCents !== null && group.unpaidCents > 0)
       .sort((a, b) => b.unpaidCents - a.unpaidCents || a.supplier.localeCompare(b.supplier, 'zh-CN'))
-      .slice(0, 10).map(({ supplier, unpaidCents, uncertainCount }) => ({ supplier, unpaidCents, uncertainCount })),
+      .slice(0, 10).map(({ supplier, unpaidCents, paymentReviewCents, uncertainCount }) => ({ supplier, unpaidCents, paymentReviewCents, uncertainCount })),
     monthlyTrend: months.filter(row => row.month !== 'pending').map(({ month }) => ({ month,
       ...paymentPlanTotals(plans.filter(plan => plan.month === month)) })),
     appliedUnpaidRecords: selectedRecords.filter(record => record.selectedAppliedUnpaidCents !== 0 && record.selectedAppliedUnpaidCents !== null),

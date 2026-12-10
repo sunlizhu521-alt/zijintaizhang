@@ -25,7 +25,10 @@ test('导出按新版期间统计且保留精确元、待定来源与未知付�
   await book.xlsx.load(await dashboardExport(data));
   const stats = book.getWorksheet('统计口径');
   assert.equal(value(stats, '期间计划（含预估）', '金额或说明'), 100.01);
-  for (const label of ['期间已付', '期间未付', '已申请未付']) assert.equal(value(stats, label, '金额或说明'), '待核对');
+  for (const label of ['期间已付', '期间未付', '已申请未付']) assert.equal(value(stats, label, '金额或说明'), 0);
+  assert.equal(value(stats, '付款待核对金额', '金额或说明'), 100.01);
+  assert.equal(value(book.getWorksheet('月度付款汇总'), '总合计', '所选期间付款待核对金额（元）'), 100.01);
+  assert.equal(book.getWorksheet('金额待核对明细').rowCount, 2);
   assert.equal(value(book.getWorksheet('月度付款汇总'), '总合计', '所选期间合计（元）'), 100.01);
   assert.equal(value(book.getWorksheet('时间待定付款汇总'), '总合计', '时间待定合计（元）'), 3.21);
   assert.equal(value(book.getWorksheet('筛选明细'), '谈判付款-谈判付款表', '原台账累计已付'), 25);

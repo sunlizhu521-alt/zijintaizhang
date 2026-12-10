@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { CATEGORIES } from '../shared/constants.js';
 import { isInformationIssue } from '../shared/issue-level.js';
+import { paymentReviewAmount, applicationReviewAmount } from '../shared/payment-detail-selection.js';
 
 export const manualEstimateColumns = [['来源类型', 'entryType'], ['预估计入方式', 'manualMode'], ['预估录入人', 'manualUpdatedBy'], ['预估录入日期', 'manualDate'], ['人工预估备注', 'manualNotes', 50]];
 export function manualEstimateFields(record) {
@@ -29,23 +30,43 @@ export function makeSheet(book, name, columns, rows) {
   });
   return sheet;
 }
+export function writeAmountReviews(book, records, name = '金额待核对明细') {
+  const amount = cents => cents == null ? '待核对' : cents / 100;
+  const rows = records.flatMap(record => (record.selectedPlans || record.plans || []).flatMap(plan => {
+    const paymentUnknown = plan.paidCents == null || plan.unpaidCents == null;
+    const applicationUnknown = !paymentUnknown && (plan.appliedUnpaidCents == null || plan.unappliedUnpaidCents == null);
+    if (!paymentUnknown && !applicationUnknown) return [];
+    return [{ ...record, category: CATEGORIES[record.category], month: plan.month || '时间待定',
+      reviewType: paymentUnknown ? '付款状态待核对' : '申请状态待核对',
+      total: amount(plan.amountCents), paid: amount(plan.paidCents), unpaid: amount(plan.unpaidCents),
+      paymentReview: amount(paymentReviewAmount(plan)), applicationReview: amount(applicationReviewAmount(plan)),
+      reason: paymentUnknown ? plan.paymentBasis : plan.applicationBasis, sourceCell: plan.sourceCell }];
+  }));
+  makeSheet(book, name, [['月份', 'month'], ['供应商', 'supplier', 34], ['跟单员', 'owner'], ['付款主体', 'payer'], ['分类', 'category', 28],
+    ['核对类型', 'reviewType', 24], ['计划金额（元）', 'total', 24], ['原记录已付（元）', 'paid', 24], ['原记录未付（元）', 'unpaid', 24],
+    ['付款待核对金额（元）', 'paymentReview', 26], ['申请待核对金额（元）', 'applicationReview', 26], ['需要核对', 'reason', 70],
+    ['摘要', 'summary', 45], ['付款OA号', 'flowCode', 32], ['来源文件', 'filename', 42], ['来源工作表', 'sourceSheet', 24], ['原始行', 'sourceRow'], ['金额单元格', 'sourceCell']], rows);
+}
 export async function dashboardExport(data) {
   const book = new ExcelJS.Workbook(); book.creator = '资金台账';
   const amount = cents => cents == null ? '待核对' : cents / 100;
-  const metrics = [['totalCents', '合计'], ['paidCents', '已付'], ['unpaidCents', '未付'], ['unappliedUnpaidCents', '未提交申请单金额']];
+  const metrics = [['totalCents', '合计'], ['paidCents', '已付'], ['unpaidCents', '未付'], ['unappliedUnpaidCents', '未提交申请单金额'],
+    ['paymentReviewCents', '付款待核对金额'], ['applicationReviewCents', '申请待核对金额']];
+  const reviewCounts = [['uncertainCount', '付款待核对笔数'], ['applicationReviewCount', '申请待核对笔数']];
   for (const [name, table, includePeriod] of [
     ['月度付款汇总', data.paymentTable, true], ['时间待定付款汇总', data.pendingPaymentTable, false],
   ]) {
     const periods = [...table.months.map(month => [month, month === 'pending' ? '时间待定' : month]), ...(includePeriod ? [['period', '所选期间']] : [])];
     const labels = Object.fromEntries(table.rows.map(row => [row.id, row.label]));
     const monthly = makeSheet(book, name, [['分类', 'label', 28], ['上级分类', 'parent', 24], ['数据状态', 'sourceStatus', 40],
-      ...periods.flatMap(([id, label]) => metrics.map(([key, title]) => [`${label}${title}（元）`, `${id}:${key}`, 22]))],
+      ...periods.flatMap(([id, label]) => [...metrics.map(([key, title]) => [`${label}${title}（元）`, `${id}:${key}`, 22]),
+        ...reviewCounts.map(([key, title]) => [`${label}${title}`, `${id}:${key}`, 22])])],
     table.rows.map(row => ({ label: row.label, parent: labels[row.parentId] || '—',
       sourceStatus: !row.available ? '未上传' : row.missingSources.length ? `已上传部分；缺少：${row.missingSources.join('、')}` : '完整',
-      ...Object.fromEntries(periods.flatMap(([id]) => metrics.map(([key]) => {
+      ...Object.fromEntries(periods.flatMap(([id]) => [...metrics.map(([key]) => {
         const value = (id === 'period' ? row.period : row.cells[id])[key];
         return [`${id}:${key}`, !row.available ? '未上传' : value === null ? '待核对' : value / 100];
-      }))) })));
+      }), ...reviewCounts.map(([key]) => [`${id}:${key}`, !row.available ? '未上传' : (id === 'period' ? row.period : row.cells[id])[key]])])) })));
     monthly.views = [{ state: 'frozen', xSplit: 1, ySplit: 1 }];
     table.rows.forEach((item, index) => {
       const row = monthly.getRow(index + 2);
@@ -79,6 +100,8 @@ export async function dashboardExport(data) {
     months: [...new Set((r.selectedPlans || r.plans).map(p => p.month || '时间待定'))].join('、') }));
   makeSheet(book, '筛选明细', detailColumns, detailRows(data.records));
   makeSheet(book, '时间待定明细', detailColumns, detailRows(data.pendingRecords));
+  writeAmountReviews(book, data.records);
+  writeAmountReviews(book, data.pendingRecords, '时间待定金额待核对');
   makeSheet(book, '付款明细', [
     ['供应商', 'supplier', 34], ['分类', 'category', 28], ['总金额（元）', 'total', 26],
     ['已申请未付金额（元）', 'appliedUnpaid', 26], ['未申请金额（元）', 'unappliedUnpaid', 26],
@@ -94,14 +117,15 @@ export async function dashboardExport(data) {
     { name: '期间未付', value: amount(data.summary.remainingCents) },
     { name: '已申请未付', value: amount(data.summary.appliedUnpaidCents) },
     { name: '未申请未付', value: amount(data.summary.unappliedUnpaidCents) },
-    { name: '申请金额待核对记录数', value: data.summary.applicationReviewCount },
+    { name: '申请金额待核对计划笔数', value: data.summary.applicationReviewCount },
     { name: '申请金额待核对涉及未付', value: amount(data.summary.applicationReviewCents) },
     { name: '付款拆分待核对计划数', value: data.summary.uncertainCount },
+    { name: '付款待核对金额', value: amount(data.summary.paymentReviewCents) },
     { name: '统计范围', value: data.summary.scopeLabel },
     { name: '金额空值口径', value: '金额为空或公式没有已保存计算结果时按0计入；不重新计算公式。' },
-    { name: '付款拆分未知口径', value: '无法按付款依据拆分已付与未付时保留待核对，不按0计入；原台账金额只在明细中保留，不替代期间统计。' },
+    { name: '付款拆分未知口径', value: '已确认金额正常汇总，未知付款拆分单列付款待核对金额：总金额=已确认已付+已确认未付+付款待核对金额。申请待核对金额属于已确认未付，不再加到总金额；原始逐笔未知金额仍显示待核对，具体记录见金额待核对明细。' },
     { name: '父子汇总', value: '谈判付款仅含谈判付款-谈判付款表；正常付款展开为来源汇总：正常付款-谈判付款表、正常付款-资金台账表、正常付款-已付货未对账预估、正常付款-配件发货预估、正常付款-发货计划预估。资金台账表合并原正常对账与未完成对账两类。上传月度预算后另列月度预算补充。总合计只累加合并后的原始分类一次，父级和子级不可再次累加。' },
-    { name: '已申请未付口径', value: '谈判付款工作表两类付款逐金额格读取申请批注：有效“申请日期（付款节奏跟进）”或明确申请单已提交表示该批已提交；有效申请日期后附“（批次归属待核对）”仍计该金额格已提交，保留批注原文，不覆盖其他批次。正常付款和三类预估读取原表申请单状态；OA号、节点、OA已备注不作为提交依据。无申请依据、空白或待核对状态计未提交；明确部分提交金额不明、申请依据矛盾或无法定位同批已付金额时列待核对。已申请未付与未提交申请单金额之和等于范围内未付，已付款不重复计入。' },
+    { name: '已申请未付口径', value: '谈判付款工作表两类付款逐金额格读取申请批注：有效“申请日期（付款节奏跟进）”或明确申请单已提交表示该批已提交；有效申请日期后附“（批次归属待核对）”仍计该金额格已提交，保留批注原文，不覆盖其他批次。正常付款和三类预估读取原表申请单状态；OA号、节点、OA已备注不作为提交依据。无申请依据、空白或待核对状态计未提交；明确部分提交金额不明、申请依据矛盾或无法定位同批已付金额时列待核对。已确认已申请未付、未提交申请单金额与申请待核对金额之和等于已确认未付，已付款不重复计入。' },
     { name: '付款明细口径', value: '展示当前筛选范围全部记录，含已付及有效零金额。总金额为所选范围计划金额，包含已付；未申请金额仅为尚未申请且未支付的金额，不包含已付。申请或付款拆分无法确定时保留待核对，不补零。' },
     { name: '月度预算', value: '按月保留预算。有效OA号、供应商、付款主体、月份、金额一致且唯一匹配则合并；无OA时使用供应商、主体、月份、金额、摘要。疑似同笔暂不新增，确定未匹配才补入；人工确认主体修正及预算外付款总额度选择保留在版本中。预算付款时间仅为计划时间。' },
     { name: '手动预估', value: '同月同类仅保留一份有效人工预估，修改金额覆盖原人工额，不改底表。月度预算补充可选额外新增预估（全额增加，不占用已有综合额度）或预算总额度（扣除预算外付款，仅剩余额度进入汇总）。普通分类沿用付款及额度占用规则。新文件覆盖同月同类后暂停人工预估，重新确认后生效；撤销不计入。未分配供应商的人工预估不进入供应商Top10。' },

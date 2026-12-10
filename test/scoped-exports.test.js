@@ -28,7 +28,7 @@ function rows(sheet) {
 }
 const selection = { exportView: 'drilldown', table: 'monthly', rowId: 'negotiated_group', detailMonth: 'period', measure: 'unappliedUnpaidCents' };
 
-test('月份明细供应商搜索与下载共用筛选，保留零和未知、不越过分类月份或本笔范围', async () => {
+test('月份明细供应商搜索与下载共用筛选，保留零并单列未知、不越过分类月份或本笔范围', async () => {
   const first = record('2', '测试ABC（上海）', [plan('2026-11', 10001), plan('2026-12', 30002)]);
   const zero = record('3', '测试abc（深圳）', [plan('2026-11', 0)]);
   const unknown = record('4', '测试ABC（北京）', [{ ...plan('2026-11', 500), paidCents: null, unpaidCents: null, unappliedUnpaidCents: null }]);
@@ -37,13 +37,13 @@ test('月份明细供应商搜索与下载共用筛选，保留零和未知、�
   const data = dataFor([first, zero, unknown, other, wrongCategory]);
   const scope = { ...selection, detailMonth: '2026-11', supplierSearch: '  ａｂｃ  ' };
   const filtered = detailRecords(data.records, { categories: ['negotiated'], month: scope.detailMonth, measure: scope.measure, supplierSearch: scope.supplierSearch });
-  assert.deepEqual(filtered.map(item => item.key), ['2', '3', '4']);
+  assert.deepEqual(filtered.map(item => item.key), ['2', '3']);
   assert.equal(filtered[0].selectedPlans.length, 1);
   const book = await workbook(data, scope);
   const output = rows(book.getWorksheet('付款金额明细'));
   assert.deepEqual(output.slice(0, -1).map(item => item['供应商']), filtered.map(item => item.supplier));
-  assert.equal(output.at(-1)['总金额（元）'], 105.01);
-  assert.equal(output.at(-1)['未付（元）'], '待核对');
+  assert.equal(output.at(-1)['总金额（元）'], 100.01);
+  assert.equal(output.at(-1)['未付（元）'], 100.01);
   assert.equal(output[1]['总金额（元）'], 0);
   const noMatches = rows((await workbook(data, { ...scope, supplierSearch: '不存在的供应商' })).getWorksheet('付款金额明细'));
   assert.equal(noMatches.length, 1);
@@ -68,18 +68,17 @@ test('金额下钻逐计划筛选：跨月不同申请状态、零和未知值�
   const unknown = record('4', '未知金额', [unknownPlan]);
   const data = dataFor([mixed, zero, unknown]);
   const selected = detailRecords(data.records, { categories: ['negotiated'], month: 'period', measure: selection.measure });
-  assert.deepEqual(selected.map(item => [item.key, item.selectedPlans.length]), [['2', 1], ['3', 1], ['4', 1]]);
+  assert.deepEqual(selected.map(item => [item.key, item.selectedPlans.length]), [['2', 1], ['3', 1]]);
   const book = await workbook(data, selection);
   const detailRows = rows(book.getWorksheet('付款金额明细'));
-  assert.equal(detailRows.length, 4);
-  assert.deepEqual(detailRows.slice(0, 3).map(row => row['月份']), ['2026-11', '2026-11', '2026-11']);
+  assert.equal(detailRows.length, 3);
+  assert.deepEqual(detailRows.slice(0, 2).map(row => row['月份']), ['2026-11', '2026-11']);
   assert.equal(detailRows[0]['总金额（元）'], 100.01);
   assert.equal(detailRows[0]['谈判明细'], '两批，按期申请');
   assert.equal(detailRows[0]['贾总备注'], '保留贾总备注');
   assert.equal(detailRows[1]['未提交申请单金额（元）'], 0);
-  assert.equal(detailRows[2]['未提交申请单金额（元）'], '待核对');
-  assert.equal(detailRows[3]['总金额（元）'], 105.01);
-  assert.equal(detailRows[3]['未提交申请单金额（元）'], '待核对');
+  assert.equal(detailRows[2]['总金额（元）'], 100.01);
+  assert.equal(detailRows[2]['未提交申请单金额（元）'], 100.01);
   assert.equal(rows(book.getWorksheet('申请依据'))[0]['依据金额（元）'], 100.01);
   assert.equal(rows(book.getWorksheet('付款依据'))[0]['判定'], first.paymentBasis);
   assert.equal(rows(book.getWorksheet('原始字段')).find(row => row['字段或单元格'] === '申请日期')['原文'], '2026-11-01');
@@ -135,4 +134,55 @@ test('空数据仍可下载有效空表；无效范围不会扩大到全部数�
   assert.throws(() => dashboardExportScope({ exportView: 'monthly', recordKey: '2' }), /下载范围无效/);
   await assert.rejects(() => workbook(data, { ...selection, detailMonth: '2027-01' }), /下载范围无效/);
   await assert.rejects(() => workbook(data, { ...selection, recordKey: 'not-in-scope' }), /不在当前下载范围/);
+});
+
+test('已确认金额与两类待核对分别导出，零和退款保留，核对下钻只含对应范围', async () => {
+  const paid = { ...plan('2026-11', 10001, 'applied'), paidCents: 10001, unpaidCents: 0, appliedUnpaidCents: 0 };
+  const unknown = { ...plan('2026-11', 500), paidCents: null, unpaidCents: null, unappliedUnpaidCents: null,
+    paymentBasis: '部分付款金额不明', sourceCell: 'AK4' };
+  const applicationUnknown = { ...plan('2026-11', 60002), paidCents: 10000, unpaidCents: 50002,
+    appliedUnpaidCents: null, unappliedUnpaidCents: null, applicationState: 'review', applicationBasis: '部分提交金额不明' };
+  const zeroUnknown = { ...unknown, amountCents: 0, sourceCell: 'AK6' };
+  const records = [record('2', '已付供应商', [paid]), record('3', '未付供应商', [plan('2026-11', 30002)]),
+    record('4', '供应商甲', [unknown, { ...unknown, month: '2026-12', amountCents: 700 }]),
+    record('5', '申请待核对', [applicationUnknown]), record('6', '供应商甲分公司', [zeroUnknown]),
+    record('7', '退款', [plan('2026-11', -100)])];
+  const data = dataFor(records);
+  const monthly = await workbook(data, { exportView: 'monthly' });
+  const total = rows(monthly.getWorksheet('月度付款汇总')).find(row => row['分类'] === '总合计');
+  assert.equal(total['2026-11总金额（元）'], 1004.05);
+  assert.equal(total['2026-11已支付金额（元）'], 200.01);
+  assert.equal(total['2026-11未支付金额（元）'], 799.04);
+  assert.equal(total['2026-11未提交申请单金额（元）'], 299.02);
+  assert.equal(total['2026-11付款待核对金额（元）'], 5);
+  assert.equal(total['2026-11付款待核对笔数'], 2);
+  assert.equal(total['2026-11申请待核对金额（元）'], 500.02);
+  assert.equal(total['2026-11申请待核对笔数'], 1);
+  assert.equal(total['所选期间付款待核对金额（元）'], 12);
+  const reviewRows = rows(monthly.getWorksheet('金额待核对明细'));
+  assert.equal(reviewRows.length, 4);
+  assert.equal(reviewRows[0]['需要核对'], '部分付款金额不明');
+  assert.equal(reviewRows[0]['原记录已付（元）'], '待核对');
+  assert.equal(reviewRows[0]['金额单元格'], 'AK4');
+  assert.equal(reviewRows[3]['计划金额（元）'], 0);
+  const allDetails = rows(monthly.getWorksheet('付款金额明细'));
+  assert.equal(allDetails.at(-1)['已付（元）'], 200.01);
+  assert.equal(allDetails.at(-1)['付款待核对金额（元）'], 12);
+  assert.equal(allDetails.at(-1)['申请待核对金额（元）'], 500.02);
+  const paidScope = { ...selection, detailMonth: '2026-11', measure: 'paidCents' };
+  const known = rows((await workbook(data, paidScope)).getWorksheet('付款金额明细'));
+  assert.ok(known.every(row => row['供应商'] !== '供应商甲' && row['供应商'] !== '供应商甲分公司'));
+  const paymentScope = { ...selection, detailMonth: '2026-11', measure: 'paymentReviewCents' };
+  const paymentRows = rows((await workbook(data, paymentScope)).getWorksheet('付款金额明细'));
+  assert.deepEqual(paymentRows.map(row => row['供应商']), ['供应商甲', '供应商甲分公司', '合计']);
+  assert.equal(paymentRows.at(-1)['付款待核对金额（元）'], 5);
+  const exact = rows((await workbook(data, { ...paymentScope, detailSupplier: '供应商甲' })).getWorksheet('付款金额明细'));
+  assert.deepEqual(exact.map(row => row['供应商']), ['供应商甲', '合计']);
+  await assert.rejects(() => workbook(data, { ...paymentScope, detailSupplier: '供应商甲', recordKey: '6' }), /不在当前下载范围/);
+  const appRows = rows((await workbook(data, { ...paymentScope, measure: 'applicationReviewCents' })).getWorksheet('付款金额明细'));
+  assert.deepEqual(appRows.map(row => row['供应商']), ['申请待核对', '合计']);
+  assert.equal(appRows.at(-1)['申请待核对金额（元）'], 500.02);
+  monthly.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => {
+    if (typeof cell.value === 'number') assert.equal(cell.numFmt, '0.00');
+  })));
 });

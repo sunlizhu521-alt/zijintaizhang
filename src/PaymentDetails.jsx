@@ -1,13 +1,14 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { CATEGORIES } from '../shared/constants.js';
 import { paymentTableTotals } from '../server/payment-table.js';
+import { paymentReviewAmount, applicationReviewAmount } from '../shared/payment-detail-selection.js';
 import { Empty, Pager } from './components.jsx';
 import { moneyInWan, monthText } from './format.js';
 import { supplierRecordDetails } from './supplier-data.js';
 import DashboardDownload from './DashboardDownload.jsx';
 import './payment-details.css';
 
-const measures = [['totalCents', '总金额'], ['paidCents', '已付'], ['unpaidCents', '未付'], ['unappliedUnpaidCents', '未提交申请单金额']];
+const baseMeasures = [['totalCents', '总金额'], ['paidCents', '已付'], ['unpaidCents', '未付'], ['unappliedUnpaidCents', '未提交申请单金额']];
 const display = value => value == null || value === '' ? '—' : (typeof value === 'object' ? JSON.stringify(value) : String(value)).replace(/(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z/g, '$1');
 function Amount({ value }) {
   return <span className={value == null ? 'pd-uncertain' : 'pd-amount'}>{moneyInWan(value)}</span>;
@@ -54,6 +55,11 @@ export default function PaymentDetails({ records = [], measure = 'totalCents', d
   const [expanded, setExpanded] = useState(null);
   const rows = useMemo(() => records.flatMap((record, recordIndex) => (record.selectedPlans ?? record.plans ?? []).map((plan, planIndex) => ({ record, plan, id: `${recordIndex}-${planIndex}` }))), [records]);
   const totals = useMemo(() => paymentTableTotals(rows.map(row => row.plan)), [rows]);
+  const measures = [...baseMeasures,
+    ...(totals.uncertainCount > 0 || measure === 'paymentReviewCents' ? [['paymentReviewCents', '付款待核对金额']] : []),
+    ...(totals.applicationReviewCount > 0 || measure === 'applicationReviewCents' ? [['applicationReviewCents', '申请待核对金额']] : [])];
+  const reviewing = ['paymentReviewCents', 'applicationReviewCents'].includes(measure);
+  const planAmount = (plan, key) => key === 'totalCents' ? plan.amountCents : key === 'paymentReviewCents' ? paymentReviewAmount(plan) : key === 'applicationReviewCents' ? applicationReviewAmount(plan) : plan[key];
   useEffect(() => { setPage(1); setExpanded(null); }, [records, measure]);
   const selectedLabel = measures.find(([key]) => key === measure)?.[1] || '总金额';
   const amountClass = key => `pd-money${measure === key ? ' pd-selected' : ''}`;
@@ -64,13 +70,14 @@ export default function PaymentDetails({ records = [], measure = 'totalCents', d
   }
   return <div className="payment-drilldown">
     <p className="pd-summary">共 {rows.length} 笔<strong>{selectedLabel}：{moneyInWan(totals[measure])}</strong><span>单位：万元</span></p>
+    {(totals.uncertainCount > 0 || totals.applicationReviewCount > 0) && <p className="ps-review-note">合计只累加已确认金额；待核对的原始金额和原因保留在下方。申请待核对属于未付金额。</p>}
     <div className="pd-table-scroll" tabIndex={0} role="region" aria-label="付款金额明细，可横向滚动"><table className="pd-table" aria-label="汇总金额对应明细">
       <thead><tr><th scope="col" className="pd-supplier">供应商</th><th scope="col" className="pd-owner">跟单员</th><th scope="col" className="pd-payer">付款主体</th><th scope="col" className="pd-category">类别</th><th scope="col" className="pd-month">月份</th><th scope="col" className="pd-description">摘要</th>{measures.map(([key, label]) => <th scope="col" className={amountClass(key)} key={key}>{label}{measure === key && <span className="sr-only">（当前查看列）</span>}</th>)}<th scope="col" className="pd-action">详情</th></tr></thead>
       <tbody>{rows.slice((page - 1) * 20, page * 20).map(row => <Fragment key={row.id}>
         <tr className={expanded === row.id ? 'pd-expanded-row' : undefined}>
           <th scope="row" className="pd-supplier">{row.record.supplier || '—'}</th>
-          <td>{row.record.owner || '—'}</td><td>{row.record.payer || '—'}</td><td>{CATEGORIES[row.record.category] || '—'}</td><td>{monthText(row.plan.month)}</td><td className="pd-description">{row.record.summary || '—'}</td>
-          {measures.map(([key]) => <td key={key} className={amountClass(key)}><Amount value={row.plan[key === 'totalCents' ? 'amountCents' : key]} /></td>)}
+          <td>{row.record.owner || '—'}</td><td>{row.record.payer || '—'}</td><td>{CATEGORIES[row.record.category] || '—'}</td><td>{monthText(row.plan.month)}</td><td className="pd-description">{row.record.summary || '—'}{reviewing && <span className="cell-secondary pd-uncertain">核对：{(measure === 'paymentReviewCents' ? row.plan.paymentBasis : row.plan.applicationBasis) || '需确认已付、未付的对应金额，请查看原表依据。'}</span>}</td>
+          {measures.map(([key]) => <td key={key} className={amountClass(key)}><Amount value={planAmount(row.plan, key)} /></td>)}
           <td>{detailButton(row)}</td>
         </tr>
         {expanded === row.id && <tr className="pd-evidence-row"><td colSpan={7 + measures.length}>{downloadSelection && <div className="detail-download-toolbar"><DashboardDownload label="下载本笔依据" options={{ ...downloadSelection, recordKey: row.record.key, detailMonth: row.plan.month || 'pending' }} /></div>}<Evidence record={row.record} plan={row.plan} /></td></tr>}

@@ -6,7 +6,7 @@ import DashboardDownload from './DashboardDownload.jsx';
 import { detailRecords } from '../shared/payment-detail-selection.js';
 import './payment-table.css';
 
-const measures = [['totalCents', '总金额'], ['paidCents', '已支付金额'], ['unpaidCents', '未支付金额'], ['unappliedUnpaidCents', '未提交申请单金额']];
+const baseMeasures = [['totalCents', '总金额'], ['paidCents', '已支付金额'], ['unpaidCents', '未支付金额'], ['unappliedUnpaidCents', '未提交申请单金额']];
 
 export default function PaymentTable({ table, records = [], pending = false }) {
   const [expandedGroups, setExpandedGroups] = useState([]);
@@ -22,6 +22,10 @@ export default function PaymentTable({ table, records = [], pending = false }) {
   const title = pending ? '时间待定付款汇总' : '月度付款汇总';
   const hasRecords = table?.hasRecords ?? months.length > 0;
   const columns = pending ? months : [...months, 'period'];
+  const cells = rows.flatMap(row => Object.values(row.cells));
+  const measures = [...baseMeasures,
+    ...(cells.some(cell => cell.uncertainCount > 0) ? [['paymentReviewCents', '付款待核对金额']] : []),
+    ...(cells.some(cell => cell.applicationReviewCount > 0) ? [['applicationReviewCents', '申请待核对金额']] : [])];
   const monthLabel = month => month === 'period' ? '合计' : monthText(month);
   const downloadSelection = selection && { exportView: 'drilldown', table: pending ? 'pending' : 'monthly', rowId: selection.rowId, detailMonth: selection.month, measure: selection.measure, supplierSearch: selection.supplierSearch || '' };
 
@@ -33,9 +37,11 @@ export default function PaymentTable({ table, records = [], pending = false }) {
   function amountCells(row) {
     return columns.flatMap(month => measures.map(([key, label], index) => {
       const cell = month === 'period' ? row.period : row.cells[month];
+      const reviewCount = key === 'paymentReviewCents' ? cell?.uncertainCount : key === 'applicationReviewCents' ? cell?.applicationReviewCount : 0;
       return <td key={`${month}-${key}`} className={`ps-${key}${index === 0 ? ' ps-month-start' : ''}${month === 'period' ? ' ps-period' : ''}`}>
         {!row.available ? <span className="ps-unavailable">未上传</span> : <button className="ps-amount" aria-label={`${row.label} ${monthLabel(month)} ${label} 查看明细`} title={cell?.[key] == null ? `${label}待核对，点击查看对应记录` : undefined} onClick={() => setSelection({ rowId: row.id, categories: row.categories, month, measure: key, title: `${row.label} · ${monthLabel(month)} · ${label}` })}>
           {cell?.[key] == null ? '待核对' : moneyInWan(cell[key])}
+          {reviewCount > 0 && <small className="ps-review-count">{reviewCount} 笔 · 查看</small>}
         </button>}
       </td>;
     }));
@@ -45,6 +51,7 @@ export default function PaymentTable({ table, records = [], pending = false }) {
     <div className="section-heading"><div><h2>{title}</h2><p>单位：万元 · 点击金额查看明细</p></div>
       <div className="download-actions"><DashboardDownload options={{ exportView: pending ? 'pending' : 'monthly' }} />{hasRecords && <button className="text-button" aria-expanded={allExpanded} aria-label={allExpanded ? '收起付款分类' : '展开付款分类'} onClick={() => setExpandedGroups(allExpanded ? [] : parents.map(row => row.id))}>{allExpanded ? '收起' : '查看'}</button>}</div>
     </div>
+    {cells.some(cell => cell.uncertainCount > 0 || cell.applicationReviewCount > 0) && <p className="ps-review-note">已付、未付仅汇总已确认金额；付款待核对单列。申请待核对已包含在未付中，不重复相加。</p>}
     {!hasRecords ? <Empty title={pending ? '暂无时间待定记录' : '当前区间暂无计划'} /> : <div className="payment-summary-scroll" tabIndex={0} role="region" aria-label={`${title}表格，可横向滚动`}>
       <table className={`payment-summary-table${expanded ? ' ps-expanded' : ''}`} style={{ minWidth: `${(expanded ? 302 : 164) + columns.length * measures.length * 96}px` }} aria-label={pending ? '时间待定付款父子汇总表' : '月度付款父子汇总表'}>
         <colgroup><col style={{ width: expanded ? '118px' : '164px' }} />{expanded && <col style={{ width: '184px' }} />}{columns.flatMap(month => measures.map(([key]) => <col key={`${month}-${key}`} />))}</colgroup>
