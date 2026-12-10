@@ -13,9 +13,10 @@ const MAX_EXPANDED_BYTES = 200 * 1024 * 1024;
 const MAX_RECORDS = 100000;
 const SLOT_IDS = new Set(ALL_SLOTS.map(slot => slot.id));
 const normalize = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, '').trim();
+const supplierHeaders = ['供应商', '供应商名称', '供应商全称'];
 const progressFields = {
   flowCode: ['对公付款OA号', '对公付款OA流程号', '对公付款0A流程号', '流程编号'],
-  amountCents: ['申请付款金额'], supplier: ['供应商名称', '供应商'], payer: ['付款主体'], status: ['是否已付款'],
+  amountCents: ['申请付款金额'], supplier: supplierHeaders, payer: ['付款主体'], status: ['是否已付款'],
 };
 
 function invalid(message, issues = []) {
@@ -172,7 +173,7 @@ function headersOf(sheet) {
       const label = textOf(cell);
       if (label) headers.push({ label, name: normalize(label), column });
     });
-    const supplier = headers.find(header => ['供应商', '供应商名称'].includes(header.name));
+    const supplier = headers.find(header => supplierHeaders.includes(header.name));
     if (supplier) {
       const anchor = sheet.getRow(rowNumber).getCell(supplier.column).master;
       let lastHeaderRow = rowNumber;
@@ -202,7 +203,7 @@ function sheetMetadata(workbook, slotId) {
   }
   return workbook.worksheets.map(sheet => {
     const { headers, rowNumber } = headersOf(sheet);
-    const supplier = columnOf(headers, ['供应商', '供应商名称']);
+    const supplier = columnOf(headers, supplierHeaders);
     const isSchedule = slotId === 'schedule';
     const isProgress = isSchedule && sheet.name === '付款进度整理';
     const expected = isSchedule && ['谈判付款', '正常付款'].includes(sheet.name);
@@ -283,7 +284,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
     const metadata = sheets.find(sheet => sheet.name === name);
     if (!metadata?.eligible) {
       const message = !metadata ? `工作表“${name}”不存在。` : slotId === 'schedule'
-        ? `工作表“${name}”已找到，但前 10 行未识别到“供应商”或“供应商名称”表头。`
+        ? `工作表“${name}”已找到，但前 10 行未识别到“供应商”“供应商名称”或“供应商全称”表头。`
         : `工作表“${name}”已找到，但缺少预估模板必需表头。`;
       throw invalid(message, [{ code: 'INVALID_SHEET', sourceSheet: name, sourceRow: 1, message }]);
     }
@@ -294,15 +295,15 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
     const sheet = workbook.getWorksheet(sheetName);
     const { headers, rowNumber } = headersOf(sheet);
     const sourceCategory = slotId === 'schedule' ? (sheetName === '谈判付款' ? 'negotiated' : 'normal') : slotId;
-    const supplierCol = columnOf(headers, ['供应商', '供应商名称']);
-    const amountCol = columnOf(headers, sourceCategory === 'negotiated' ? ['OA-申请付款金额'] : sourceCategory === 'normal' ? ['本次申请付款金额'] : ['申请付款金额']);
+    const supplierCol = columnOf(headers, supplierHeaders);
+    const amountCol = columnOf(headers, sourceCategory === 'negotiated' ? ['OA-申请付款金额', '本次申请付款金额'] : sourceCategory === 'normal' ? ['本次申请付款金额'] : ['申请付款金额']);
     const payerCol = columnOf(headers, ['付款主体']);
-    const dateCol = columnOf(headers, sourceCategory === 'normal' ? ['应付时间'] : sourceCategory === 'negotiated' ? ['应付款时间'] : ['预估付款月份']);
+    const dateCol = columnOf(headers, sourceCategory === 'normal' ? ['应付时间'] : sourceCategory === 'negotiated' ? ['应付款时间', '应付时间'] : ['预估付款月份']);
     const estimatedCol = sourceCategory === 'normal' ? columnOf(headers, ['预估时间']) : undefined;
     const splitCol = columnOf(headers, ['是否谈判分批']);
     const paidCol = columnOf(headers, ['已付金额']);
     const remainingCol = columnOf(headers, ['剩余付款金额', '剩余金额']);
-    const summaryCol = columnOf(headers, ['摘要']);
+    const summaryCol = columnOf(headers, ['摘要', '付款事由']);
     const monthlyCols = headers.map(header => ({ ...header, match: header.name.match(/^(\d{4})年(\d{1,2})月支付$/) })).filter(header => header.match);
     if (sourceCategory === 'negotiated' && !splitCol) {
       throw invalid(`工作表“${sheetName}”缺少“是否谈判分批”字段。`, [{ code: 'MISSING_HEADER', sourceSheet: sheetName, sourceRow: rowNumber, message: '请保留“是否谈判分批”表头，并填写是或否。' }]);
@@ -429,7 +430,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
       if (zeroedCells.length) warn('ZERO_DEFAULTED', `${zeroedCells.join('、')}：金额为空或公式没有已保存的计算结果，已按0保存。`);
       if ([amountCents, paidCents, remainingCents, ...plans.map(plan => plan.amountCents)].some(value => value !== null && value < 0)) warn('NEGATIVE_AMOUNT', '记录含负金额，已按原值保留，请确认是否为退款或冲减。');
       records.push({ key, slotId, sourceSheet: sheetName, sourceRow: number, category,
-        owner: getText(['跟单员', '创跟单员']) || (slotId === 'schedule' ? '' : sheetName),
+        owner: getText(['跟单员', '创跟单员', '对接人']) || (slotId === 'schedule' ? '' : sheetName),
         supplier, payer, summary: textOf(row.getCell(summaryCol)),
         flowCode: getText(['对公付款OA号', '对公付款OA流程号', '对公付款0A流程号', '流程编号']) || (slotId !== 'schedule' ? notes.join('\n').match(/MDST-DGFK\d+/)?.[0] ?? '' : ''),
         amountCents, paidCents, remainingCents, status, settled,
