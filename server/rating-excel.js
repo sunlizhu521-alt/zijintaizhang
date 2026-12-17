@@ -34,8 +34,18 @@ function sheet(book, name, headers, rows) {
   s.views = [{ state: 'frozen', ySplit: 1 }];
   s.autoFilter = { from: { row: 1, column: 1 }, to: { row: s.rowCount, column: headers.length } };
   s.columns.forEach((c, i) => { c.width = /依据|说明|措施|标准|原因|问题/.test(headers[i]) ? 40 : 22; });
-  s.eachRow((row, n) => { row.height = n === 1 ? 32 : Math.min(120, Math.max(28, ...row.values.filter(Boolean).map(v => Math.ceil(String(v).length / 20) * 18)));
-    row.eachCell(c => { c.font = { name: '微软雅黑', size: 11, ...(n === 1 ? { color: { argb: 'FFFFFFFF' }, bold: true } : {}) }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: n === 1 ? 'FF8265E7' : 'FFFFFFFF' } }; c.border = Object.fromEntries(['top', 'bottom', 'left', 'right'].map(k => [k, { style: 'thin', color: { argb: 'FFDDE1E9' } }])); if (c.value instanceof Date) c.numFmt = 'yyyy-mm-dd'; });
+  const edge = { style: 'thin', color: { argb: 'FFDDE1E9' } };
+  s.eachRow({ includeEmpty: true }, (row, n) => {
+    row.height = n === 1 ? 32 : Math.min(120, Math.max(28, ...row.values.filter(Boolean).map(v => Math.ceil(String(v).length / 20) * 18)));
+    headers.forEach((header, i) => {
+      const c = row.getCell(i + 1);
+      c.font = { name: '微软雅黑', size: 11, ...(n === 1 ? { color: { argb: 'FFFFFFFF' }, bold: true } : {}) };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: n === 1 ? 'FF8265E7' : 'FFFFFFFF' } };
+      c.border = { top: edge, right: edge, bottom: edge, left: edge };
+      if (c.value instanceof Date) c.numFmt = 'yyyy-mm-dd';
+      else if (typeof c.value === 'number' && ['已评人数', '应评人数', '已评', '应评'].includes(header)) c.numFmt = '0.00';
+    });
   });
   return s;
 }

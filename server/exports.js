@@ -16,15 +16,16 @@ export function makeSheet(book, name, columns, rows) {
   sheet.columns = columns.map(([header, key, width = 18]) => ({ header, key, width }));
   rows.forEach(row => sheet.addRow(row));
   sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sheet.rowCount), column: columns.length } };
-  sheet.eachRow((row, index) => {
+  sheet.eachRow({ includeEmpty: true }, (row, index) => {
     row.height = index === 1 ? 32 : 40;
-    row.eachCell(cell => {
+    columns.forEach((_, i) => {
+      const cell = row.getCell(i + 1);
       cell.font = { name: 'Microsoft YaHei', size: 10, bold: index === 1, color: { argb: 'FF243247' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: index === 1 ? 'FFEAF0F5' : 'FFFFFFFF' } };
       cell.alignment = { horizontal: typeof cell.value === 'number' ? 'right' : 'center', vertical: 'middle', wrapText: true };
       const edge = { style: 'thin', color: { argb: 'FFD5DCE5' } };
       cell.border = { top: edge, right: edge, bottom: edge, left: edge };
-      if (typeof cell.value === 'number') cell.numFmt = '#,##0.00';
+      if (typeof cell.value === 'number') cell.numFmt = '0.00';
       if (typeof cell.value === 'string' && cell.value.length > 70) row.height = Math.min(180, Math.max(row.height, Math.ceil(cell.value.length / 30) * 15));
     });
   });
@@ -139,7 +140,6 @@ export async function dashboardExport(data) {
   data.issues.filter(issue => isInformationIssue(issue) === informational).map(issue => ({ ...issue, relatedLocationsText: (issue.relatedLocations ?? []).map(location =>
     [location.filename, `${location.sourceSheet || ''}${location.sourceRow == null ? '' : ` 第${location.sourceRow}行`}`, location.supplier]
       .filter(Boolean).join(' · ')).join('\n') })));
-  book.eachSheet(sheet => sheet.eachRow(row => row.eachCell(cell => { if (typeof cell.value === 'number') cell.numFmt = '0.00'; })));
   return book.xlsx.writeBuffer();
 }
 export async function logsExport(items) {

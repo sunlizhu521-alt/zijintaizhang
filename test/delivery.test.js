@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { buildDeliveryDashboard, deliveryFilters, deliveryExport } from '../server/delivery.js';
 import { DELIVERY_SLOTS } from '../shared/constants.js';
-import { appFixture } from './helpers.js';
+import { appFixture, assertTableBorders } from './helpers.js';
 
 const slots = DELIVERY_SLOTS.map(slot => ({ ...slot, currentVersionId: slot.id }));
 const order = (extra = {}) => ({ sourceType: 'orders', orderNumber: 'PO-1', lineNumber: '1', supplier: '合成供应商', productCode: 'SKU-1', productName: '产品甲', specification: '标准', unit: '件', quantity: 10, createdDate: '2026-11-01', dueDate: '2026-11-10', invalidFields: [], sourceSheet: '订单', sourceRow: 2, ...extra });
@@ -327,7 +327,9 @@ test('导出同时保存两类指标、状态和未交数量，保留原生日�
   assert.equal(Object.keys(detail.tables).length, 0);
   assert.equal(cell(detail, '订单数量').alignment.horizontal, 'center');
   assert.equal(cell(detail, '订单数量').fill.fgColor.argb, 'FFFFFFFF');
-  assert.equal(cell(detail, '订单数量').border.bottom.style, 'thin');
+  assert.equal(cell(detail, '预计发货日期').value, null);
+  assertTableBorders(workbook);
+  assert.equal(cell(detail, '订单数量').numFmt, '0.00');
   for (const name of ['供应商指标', '月度指标']) {
     const sheet = workbook.getWorksheet(name);
     for (const metric of ['交齐率', '按期交齐率']) {

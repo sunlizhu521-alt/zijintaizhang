@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
-import { appFixture, syntheticSchedule, syntheticForecast, ADMIN_PASSWORD } from './helpers.js';
+import { appFixture, assertTableBorders, syntheticSchedule, syntheticForecast, ADMIN_PASSWORD } from './helpers.js';
 
 function rowByLabel(sheet, label) {
   let number;
@@ -472,7 +472,7 @@ test('文件查看、下载、导出和恢复分别服务端授权，GET 越权�
   assert.ok(logs.some(log => log.actorName === 'fileviewer' && log.target === 'restore'));
 });
 
-test('筛选导出可重新读取，时间待定中文显示，无 Table/隐藏行，已填内容都有边框', async t => {
+test('筛选导出可重新读取，时间待定中文显示，无 Table/隐藏行，表内空格也有实线边框', async t => {
   const f = await appFixture(t);
   const admin = await f.login();
   await f.upload('shipment', await syntheticForecast(0), admin, '有效零金额.xlsx');
@@ -527,20 +527,14 @@ test('筛选导出可重新读取，时间待定中文显示，无 Table/隐藏�
     assert.equal(sheet.getTables().length, 0);
     assert.ok(sheet.autoFilter);
     assert.equal(sheet.views[0].ySplit, 1);
-    for (let r = 1; r <= sheet.rowCount; r++) {
-      const row = sheet.getRow(r);
-      assert.notEqual(row.hidden, true);
-      for (let c = 1; c <= sheet.columnCount; c++) {
-        const cell = row.getCell(c);
-        if (cell.value === null || cell.value === undefined) continue;
-        for (const side of ['top', 'right', 'bottom', 'left']) assert.equal(cell.border?.[side]?.style, 'thin', `${sheet.name}!${cell.address} ${side}`);
-      }
-    }
+    for (let r = 1; r <= sheet.rowCount; r++) assert.notEqual(sheet.getRow(r).hidden, true);
   }
+  assertTableBorders(workbook);
   const logsResponse = await f.request('/logs/export?kind=operation', { session: admin });
   assert.equal(logsResponse.status, 200);
   const logsBook = new ExcelJS.Workbook();
   await logsBook.xlsx.load(logsResponse.bytes);
+  assertTableBorders(logsBook);
   const logs = logsBook.getWorksheet('操作记录');
   assert.ok(logs.rowCount > 1);
   for (let row = 2; row <= logs.rowCount; row++) assert.equal(logs.getCell(`B${row}`).value, 'admin');

@@ -364,15 +364,16 @@ export async function deliveryExport(data) {
     sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, rows.length + 1), column: columns.length } };
     const write = (row, header, source = {}) => {
       row.height = header ? 32 : 40;
-      row.eachCell(cell => {
+      columns.forEach(([, key], i) => {
+        const cell = row.getCell(i + 1);
         cell.font = { name: 'Microsoft YaHei', size: 10, bold: header, color: { argb: header ? 'FFFFFFFF' : 'FF243247' } };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: header ? 'FF8373E7' : 'FFFFFFFF' } };
         cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         const edge = { style: 'thin', color: { argb: 'FFD5DCE5' } };
         cell.border = { top: edge, right: edge, bottom: edge, left: edge };
         if (cell.value instanceof Date) cell.numFmt = 'yyyy-mm-dd';
-        else if (typeof cell.value === 'number') cell.numFmt = ['completionRate', 'onTimeRate', 'quantityRate'].includes(columns[cell.col - 1][1].split(':').at(-1)) ||
-          (['value', ...STAGES].includes(columns[cell.col - 1][1]) && source.label?.includes('率')) ? '0.00%' : '#,##0.######';
+        else if (typeof cell.value === 'number') cell.numFmt = ['completionRate', 'onTimeRate', 'quantityRate'].includes(key.split(':').at(-1)) ||
+          (['value', ...STAGES].includes(key) && source.label?.includes('率')) ? '0.00%' : '0.00';
         if (typeof cell.value === 'string' && cell.value.length > 70) row.height = Math.min(180, Math.max(row.height, Math.ceil(cell.value.length / 30) * 15));
       });
       row.commit();

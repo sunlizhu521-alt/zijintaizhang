@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
+import { assertTableBorders } from './helpers.js';
 import { QCDS_RULE as TEN_POINT_RULE, RATING_ITEMS, calculateRating, roundScore, ratingGrade } from '../shared/rating.js';
 const QCDS_RULE = { ...TEN_POINT_RULE, items: TEN_POINT_RULE.items.map(item => ({ ...item, max: 100 })) };
 import { exportRating, exportRatingPeriod } from '../server/rating-excel.js';
@@ -14,6 +15,7 @@ const valueAt = (worksheet, header, row = 2) => {
 const readBook = async buffer => {
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(buffer);
+  assertTableBorders(book);
   return book;
 };
 function bundle(rule, month, inputs) {
@@ -44,6 +46,7 @@ test('新版月报与个人明细保留三类分数，先个人封顶后平均�
     assert.ok(!headers(worksheet).includes('总分')); assert.ok(!headers(worksheet).includes('等级'));
     assert.ok(worksheet.autoFilter); assert.equal(Object.keys(worksheet.tables).length, 0);
   }
+  assert.equal(summary.getCell(2, headers(summary).indexOf('已评人数') + 1).numFmt, '0.00');
   assert.equal(valueAt(summary, '交付分(100分)'), 85);
   assert.equal(valueAt(summary, '服务分(100分)'), 100);
   assert.equal(valueAt(summary, '贡献分(30分)'), 27);
@@ -59,7 +62,7 @@ test('新版月报与个人明细保留三类分数，先个人封顶后平均�
 
 test('新版导出包含组内权重、四档原文、选填依据及旧过程项目来源', async () => {
   const rule = { ...QCDS_RULE, id: 5 }, data = bundle(rule, '2026-11', [full(rule)]);
-  data.records.push({ month: '2026-11', supplier_id: 'supplier-1', item: 'old-item', itemName: '原交付承诺项目', sourceRuleId: 1, issue: '合成旧问题', attribution: '供应商', action: '继续跟进', owner: '合成负责人', dueDate: '2026-11-30', completedDate: '', state: '处理中', review: '' });
+  data.records.push({ month: '2026-11', supplier_id: 'supplier-1', item: 'old-item', itemName: '原交付承诺项目', sourceRuleId: 1, issue: '合成旧问题', attribution: '供应商', action: '继续跟进', owner: '合成负责人', dueDate: '2026-11-30', completedDate: '', state: '处理中' });
   const book = await readBook(await exportRating(data)), rules = book.getWorksheet('规则说明');
   assert.equal(rules.rowCount, 8);
   assert.equal(valueAt(rules, '组内权重(%)'), 50);

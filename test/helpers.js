@@ -12,6 +12,18 @@ export const ADMIN_PASSWORD = 'Synthetic-integration-admin-2026!';
 export const USER_PASSWORD = 'Synthetic-integration-user-2026!';
 export const CHANGED_PASSWORD = 'Changed-integration-user-2026!';
 
+export function assertTableBorders(book) {
+  for (const sheet of book.worksheets) {
+    const width = sheet.getRow(1).cellCount;
+    for (let r = 1; r <= sheet.rowCount; r++) {
+      for (let c = 1; c <= width; c++) {
+        const cell = sheet.getCell(r, c);
+        for (const side of ['top', 'right', 'bottom', 'left']) assert.equal(cell.border?.[side]?.style, 'thin', `${sheet.name}!${cell.address} ${side}`);
+      }
+    }
+  }
+}
+
 export async function appFixture(t, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'zijintaizhang-app-'));
   const filename = join(directory, 'integration.sqlite');
