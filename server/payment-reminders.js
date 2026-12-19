@@ -20,19 +20,53 @@ function paymentConflict(record, plan, oa) {
   return '';
 }
 
-function messagesFor(rows, today) {
-  const batches = [];
-  let body = '';
-  for (const [index, row] of rows.entries()) {
-    const line = `\n${index + 1}. ${row.supplier} · ${row.owner}\n${row.source} ${row.dueDate} · 未付 ${amount(row.unpaidCents)} 元\nOA ${row.flowCode} · ${row.currentNode}（${row.status}）\n`;
-    if (body && Buffer.byteLength(body + line) > 3500) { batches.push(body); body = ''; }
-    body += line;
+const ownerKey = name => name.normalize('NFKC').trim().replace(/\s+/g, ' ');
+
+export function reminderMembers(input) {
+  if (!Array.isArray(input) || !input.length || input.length > 500) return null;
+  const names = new Set(), ids = new Set(), members = [];
+  for (const member of input) {
+    if (typeof member?.name !== 'string' || typeof member.userId !== 'string') return null;
+    const name = ownerKey(member.name), userId = member.userId.trim();
+    if (!name || name.length > 60 || /[@\p{Cc}\p{Cf}]/u.test(name) || /^(all|所有人|全员|跟单员未填)$/i.test(name) ||
+        !/^[A-Za-z0-9_.-]{1,128}$/.test(userId) || /^all$/i.test(userId) || names.has(name) || ids.has(userId)) return null;
+    names.add(name);
+    ids.add(userId);
+    members.push({ name, userId });
   }
-  if (body) batches.push(body);
-  return batches.map((text, i) => `付款进度提醒 · ${today} · 共 ${rows.length} 笔${batches.length > 1 ? `（${i + 1}/${batches.length}）` : ''}\n按最新上传的台账和 OA 文件统计${text}`);
+  return members;
 }
 
-export function paymentDigest(records, oaRecords, today) {
+function messagesFor(rows, today, members) {
+  const directory = new Map(members.map(({ name, userId }) => [name, userId]));
+  const batches = [], notified = new Set(), recipients = new Set();
+  let body = '';
+  function flush() {
+    if (!body) return;
+    batches.push({ content: body, atUserIds: [...recipients] });
+    for (const id of recipients) notified.add(id);
+    recipients.clear();
+    body = '';
+  }
+  for (const [index, row] of rows.entries()) {
+    const id = directory.get(ownerKey(row.owner));
+    const line = owner => `\n${index + 1}. ${row.supplier} · ${owner}\n${row.source} ${row.dueDate} · 未付 ${amount(row.unpaidCents)} 元\nOA ${row.flowCode} · ${row.currentNode}（${row.status}）\n`;
+    // DingTalk expects the employee ID in the text as well as in the recipient list.
+    const render = () => line(id && !notified.has(id) ? '@' + id + ' ' : row.owner);
+    if (body && Buffer.byteLength(body + render()) > 3500) flush();
+    row.mention = Boolean(id && !notified.has(id));
+    row.mentionedEarlier = notified.has(id);
+    if (row.mention) recipients.add(id);
+    body += render();
+  }
+  flush();
+  return batches.map(({ content, atUserIds }, i) => ({
+    content: `付款进度提醒 · ${today} · 共 ${rows.length} 笔${batches.length > 1 ? `（${i + 1}/${batches.length}）` : ''}\n按最新上传的台账和 OA 文件统计${content}`,
+    atUserIds,
+  }));
+}
+
+export function paymentDigest(records, oaRecords, today, members = []) {
   const flows = new Map(oaRecords.filter(r => r.flowKey).map(r => [r.flowKey, r]));
   const rows = [], review = [];
   for (const record of records) {
@@ -69,5 +103,5 @@ export function paymentDigest(records, oaRecords, today) {
     }
   }
   rows.sort((a,b) => a.dueDate.localeCompare(b.dueDate) || a.sourceRow - b.sourceRow);
-  return { rows, review, messages: messagesFor(rows, today) };
+  return { rows, review, messages: messagesFor(rows, today, reminderMembers(members) || []) };
 }

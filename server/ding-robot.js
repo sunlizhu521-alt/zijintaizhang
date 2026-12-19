@@ -18,16 +18,18 @@ export function robotCredentials(webhook, secret) {
   return checkedCredentials(token, secret);
 }
 
-export async function sendRobotText(credentials, content, fetchImpl = fetch) {
+export async function sendRobotText(credentials, content, fetchImpl = fetch, atUserIds = []) {
   const { token, secret } = checkedCredentials(credentials?.token, credentials?.secret);
   if (typeof content !== 'string' || !content.trim()) throw invalid('钉钉提醒内容不能为空。');
+  const payload = { msgtype: 'text', text: { content } };
+  if (atUserIds.length) payload.at = { atUserIds: [...new Set(atUserIds)], isAtAll: false };
   const timestamp = Date.now();
   const sign = createHmac('sha256', secret).update(`${timestamp}\n${secret}`).digest('base64');
   const url = `${webhookPrefix}${token}&timestamp=${timestamp}&sign=${encodeURIComponent(sign)}`;
   try {
     const response = await fetchImpl(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'text', text: { content } }),
+      body: JSON.stringify(payload),
       redirect: 'error', signal: AbortSignal.timeout(10000),
     });
     if (response.ok && !response.redirected && (await response.json())?.errcode === 0) return true;

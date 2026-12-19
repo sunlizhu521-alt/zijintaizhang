@@ -82,3 +82,13 @@ test('非成功回执、网络异常或超时都不重试，错误隐藏凭据�
   assert.equal(count, 1);
   assert.equal(timeout.mock.calls[0].arguments[0], 10000);
 });
+
+test('定向提醒向钉钉提交去重的人员列表，明确禁止 @ 全员', async () => {
+  const content = '供应商甲 · @staff1 \n供应商乙 · @staff1 \n供应商丙 · @staff2 ';
+  let payload;
+  await sendRobotText(credentials, content, async (_, options) => {
+    payload = JSON.parse(options.body);
+    return Response.json({ errcode: 0 });
+  }, ['staff1', 'staff1', 'staff2']);
+  assert.deepEqual(payload, { msgtype: 'text', text: { content }, at: { atUserIds: ['staff1', 'staff2'], isAtAll: false } });
+});

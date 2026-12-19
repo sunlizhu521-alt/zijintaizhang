@@ -17,11 +17,12 @@ function noCredentials(text) {
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'mock-payment-reminders-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const file = join(directory, 'robot.json'), calls = [];
+  const file = join(directory, 'robot.json'), calls = [], recipients = [];
   let time = new Date('2026-12-19T00:59:59Z'), fail = false;
   const reminderOptions = {
     file, now: () => time,
-    async send(robot, message) {
+    async send(robot, message, ids) {
+      recipients.push(ids);
       calls.push(message);
       if (fail) return sendRobotText(robot, message, async url => { throw new Error(url + secret); });
     },
@@ -40,7 +41,7 @@ async function fixture(t) {
     assert.equal(result.data.enabled, true);
     calls.length = 0;
   }
-  return { app, admin, file, calls, post, verify, preview, code, bind,
+  return { app, admin, file, calls, recipients, post, verify, preview, code, bind,
     at: iso => { time = new Date(iso); }, failSend: value => { fail = value; },
     service: () => createReminderService(app.db, reminderOptions) };
 }
@@ -52,6 +53,7 @@ test('群提醒管理仅限管理员，写入校验 CSRF，绑定前不推送业
   assert.equal((await f.app.request(endpoint, { session })).status, 403);
   for (const [user, csrf] of [[session, true], [f.admin, false]]) {
     assert.equal((await f.verify(user, csrf)).status, 403);
+    assert.equal((await f.post({ action: 'mentions', members: [] }, user, csrf)).status, 403);
     assert.equal((await f.post({ action: 'pause' }, user, csrf)).status, 403);
   }
   assert.equal((await f.post({ action: 'resume' })).status, 400);
@@ -159,4 +161,39 @@ test('暂停期间不发，九点后恢复次日生效，未确认送达不自�
   await f.service().tick();
   assert.equal(f.calls.length, 1);
   noCredentials(JSON.stringify(f.app.db.prepare('SELECT * FROM audit_logs').all()));
+});
+
+test('名单配置仅限已绑定群，不触发发送或改变启用时间，预览与日志不泄漏员工号', async t => {
+  const f = await fixture(t);
+  await f.app.upload('schedule', await syntheticSchedule(), f.admin);
+  const member = { name: '乙', userId: 'employee_230' };
+  const update = members => f.post({ action: 'mentions', members });
+  assert.equal((await update([member])).status, 400);
+  await f.bind();
+  await f.post({ action: 'pause' });
+  assert.equal((await update([member])).data.enabled, false);
+  await f.post({ action: 'resume' });
+  f.at('2026-12-19T01:01:00Z');
+  const saved = await update([member]);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.mentionNames, ['乙']);
+  assert.ok(!saved.bytes.toString().includes(member.userId));
+  for (const invalid of [null, [], [null], [member, { name: ' 乙 ', userId: 'other' }],
+    [member, { name: '甲', userId: member.userId }], [{ name: '', userId: 'emp' }],
+    [{ name: '甲', userId: 'all' }], [{ name: '跟单员未填', userId: 'emp' }],
+    [{ name: '乙', userId: 'x @all' }], [{ name: '乙', userId: 101 }]]) {
+    assert.equal((await update(invalid)).status, 400);
+  }
+  await f.app.restart();
+  const preview = await f.preview();
+  assert.ok(!preview.bytes.toString().includes(member.userId));
+  assert.equal(preview.data.rows.find(row => row.supplier === '合成供应商丙').mention, true);
+  assert.equal(f.calls.length, 0);
+  await f.service().tick();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0], /合成供应商丙 · @employee_230 /);
+  assert.deepEqual(f.recipients.at(-1), [member.userId]);
+  assert.ok(!JSON.stringify(f.app.db.prepare('SELECT * FROM audit_logs').all()).includes(member.userId));
+  await f.bind();
+  assert.deepEqual((await f.preview()).data.mentionNames, []);
 });

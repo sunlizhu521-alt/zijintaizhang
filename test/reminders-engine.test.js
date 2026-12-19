@@ -67,17 +67,17 @@ test('用 OA 号匹配当前节点和状态，群消息包含跟进字段，排�
   const result = paymentDigest([record], [flow(payment(2), { currentNode: '他人节点' }), flow(record)], today);
   assert.equal(result.rows[0].currentNode, '出纳执行');
   assert.equal(result.rows[0].status, '审批通过');
-  const text = result.messages.join('\n');
+  const text = result.messages.map(m => m.content).join('\n');
   for (const field of ['供应商甲', today, record.flowCode, record.owner, '出纳执行', '审批通过']) {
     assert.ok(text.includes(field), field);
   }
   assert.match(text, /1,?234\.56/);
   assert.doesNotMatch(text, /他人节点|原表节点|内部备注|内部签字|@所有人|@全员|@all/i);
   const fallback = paymentDigest([record], [], today);
-  assert.ok(fallback.messages[0].includes(record.currentNode));
+  assert.ok(fallback.messages[0].content.includes(record.currentNode));
   assert.equal(fallback.rows[0].nodeSource, '付款节奏');
   const missing = paymentDigest([{ ...record, currentNode: '', status: '' }], [], today);
-  assert.match(missing.messages[0], /节点未提供.*状态未提供/);
+  assert.match(missing.messages[0].content, /节点未提供.*状态未提供/);
 });
 
 test('正常付款与 OA 出纳执行凭据矛盾时，单列核对并停止推送', () => {
@@ -92,11 +92,11 @@ test('批量群提醒逐笔分段，供应商和对应 OA 号同段出现且不�
   const records = Array.from({ length: 90 }, (_, i) => payment(i + 1, { supplier: '合成供应商' + (i + 1) + '有限公司' }));
   const result = paymentDigest(records, [], today);
   assert.ok(result.messages.length > 1);
-  assert.ok(result.messages.every(msg => Buffer.byteLength(msg) <= 4096));
-  const text = result.messages.join('\n');
+  assert.ok(result.messages.every(msg => Buffer.byteLength(msg.content) <= 4096));
+  const text = result.messages.map(m => m.content).join('\n');
   for (const record of records) {
     assert.equal(text.split(record.flowCode).length, 2);
-    assert.ok(result.messages.some(msg => msg.includes(record.supplier) && msg.includes(record.flowCode)));
+    assert.ok(result.messages.some(msg => msg.content.includes(record.supplier) && msg.content.includes(record.flowCode)));
   }
 });
 
@@ -113,4 +113,42 @@ test('原应付时间仅有月份或无效、付款进度未明确时单列核�
   assert.deepEqual(result.review.map(r => r.sourceRow), [1, 2, 5]);
   assert.match(result.review[0].reason, /原应付时间/);
   assert.match(result.review[2].reason, /核查中/);
+});
+
+test('仅精确匹配跟单员，重复负责人只通知一次，不能通过表格内容插入收件人', () => {
+  const members = [{ name: '跟单甲', userId: 'staff1' }, { name: '跟单乙', userId: 'staff2' }, { name: '跟单丙', userId: 'staff3' }];
+  const records = [
+    payment(1), payment(2, { owner: ' 跟单甲 ' }), payment(3, { owner: '跟单乙' }),
+    payment(4, { owner: '跟单甲乙', supplier: '供应商 @all', currentNode: '@staff3' }),
+    payment(5, { owner: '@staff3' }), payment(6, { owner: '' }),
+    payment(7, { owner: '跟单丙', dueDate: '2026-12' }),
+    payment(8, { owner: '跟单丙' }, [plan('2026-12', 1, 1)]),
+  ];
+  const { messages, rows, review } = paymentDigest(records, [], today, members);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(messages[0].atUserIds, ['staff1', 'staff2']);
+  assert.deepEqual(rows.map(r => r.mention), [true, true, true, false, false, false]);
+  assert.equal(review.length, 1);
+  assert.equal(review[0].mention, undefined);
+  assert.match(messages[0].content, /供应商2 · @staff1 /);
+  assert.match(messages[0].content, /供应商3 · @staff2 /);
+  assert.match(messages[0].content, /跟单甲乙/);
+  assert.doesNotMatch(messages[0].content, /@all|@staff3/);
+  assert.ok(!JSON.stringify({ rows, review }).includes('staff1'));
+  const ambiguous = paymentDigest(records, [], today, [...members, { name: '跟单甲', userId: 'another' }]);
+  assert.deepEqual(ambiguous.messages[0].atUserIds, []);
+});
+
+test('分段消息不重复通知同一人，新收件人只在所属段被提醒', () => {
+  const members = [{ name: '跟单甲', userId: 'A'.repeat(128) }, { name: '跟单乙', userId: 'userB' }];
+  const records = Array.from({ length: 70 }, (_, i) => payment(i + 1));
+  records.push(payment(71, { owner: '跟单乙' }));
+  const { messages, rows } = paymentDigest(records, [], today, members);
+  assert.ok(messages.length > 2);
+  assert.deepEqual(messages.flatMap(m => m.atUserIds), [members[0].userId, 'userB']);
+  assert.ok(messages.every(m => Buffer.byteLength(m.content) < 4096));
+  assert.ok(messages.slice(1).every(m => !m.content.includes('@A')));
+  assert.match(messages.at(-1).content, /供应商71 · @userB /);
+  assert.equal(rows.at(-2).mentionedEarlier, true);
+  assert.equal(rows.at(-1).mention, true);
 });

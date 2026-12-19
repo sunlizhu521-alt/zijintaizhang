@@ -4,10 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { audit } from './db.js';
 import { activeData, activeSlotData, fail } from './storage.js';
 import { beijingDate } from './payment-dates.js';
-import { paymentDigest } from './payment-reminders.js';
+import { paymentDigest, reminderMembers } from './payment-reminders.js';
 import { robotCredentials, sendRobotText } from './ding-robot.js';
 
-export function createReminderService(db, { file, send = sendRobotText, now = () => new Date() } = {}) {
+export function createReminderService(db, {
+  file, send = (robot, text, ids) => sendRobotText(robot, text, fetch, ids), now = () => new Date(),
+} = {}) {
   db.exec(`CREATE TABLE IF NOT EXISTS payment_reminder_runs (
     day TEXT PRIMARY KEY, state TEXT NOT NULL, items INTEGER DEFAULT 0,
     sent INTEGER DEFAULT 0, batches INTEGER DEFAULT 0, reviewed INTEGER DEFAULT 0
@@ -27,16 +29,17 @@ export function createReminderService(db, { file, send = sendRobotText, now = ()
     writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
     renameSync(temp, file);
   }
-  function preview(day) {
+  function preview(day, current = config()) {
     const { records, slots } = activeData(db);
     const oa = activeSlotData(db, 'corporate_oa');
     const schedule = slots.find(slot => slot.id === 'schedule');
     return { day, schedule: schedule?.filename || '', oa: oa.version?.filename || '',
-      ...paymentDigest(records, oa.records, day) };
+      ...paymentDigest(records, oa.records, day, current?.members) };
   }
   function status() {
     const current = config();
-    return { configured: Boolean(current), enabled: Boolean(current?.enabled), last: lastRun.get() || null };
+    return { configured: Boolean(current), enabled: Boolean(current?.enabled), last: lastRun.get() || null,
+      mentionNames: (current?.members || []).map(member => member.name) };
   }
   let challenge, lastAttempt = 0;
   async function verify(user, body) {
@@ -58,6 +61,13 @@ export function createReminderService(db, { file, send = sendRobotText, now = ()
       challenge.attempts++;
       if (body.code !== challenge.code) throw fail(400, '群验证码不正确。');
       save({ ...challenge.credentials, enabled: true, updated: now().toISOString() });
+    } else if (body.action === 'mentions') {
+      const current = config();
+      if (!current) throw fail(400, '请先绑定付款进度提醒群。');
+      const members = reminderMembers(body.members);
+      if (!members) throw fail(400, '请提供 1 至 500 名有效跟单员，姓名和员工号均不可重复。');
+      // Keep the schedule activation time intact when replacing the directory.
+      save({ ...current, members, rosterVersion: randomUUID() });
     } else {
       const current = config();
       if (!current || !['pause', 'resume'].includes(body.action)) throw fail(400, '请先绑定付款进度提醒群。');
@@ -73,7 +83,7 @@ export function createReminderService(db, { file, send = sendRobotText, now = ()
     const current = config();
     // Activating after 09:00 starts tomorrow. Catch up an existing schedule after a restart.
     if (!current?.enabled || Date.parse(current.updated) > nine) return;
-    const digest = preview(day);
+    const digest = preview(day, current);
     const { messages, rows, review } = digest;
     const claim = db.prepare(`INSERT OR IGNORE INTO payment_reminder_runs(day,state,items,batches,reviewed)
       VALUES(?, 'sending', ?, ?, ?)`).run(day, rows.length, messages.length, review.length);
@@ -82,8 +92,13 @@ export function createReminderService(db, { file, send = sendRobotText, now = ()
     try {
       for (const message of messages) {
         if (sent && sent % 15 === 0) await delay(61000);
-        if (config()?.updated !== current.updated || beijingDate(now()) !== day) { state = 'stopped'; break; }
-        await send(current, message);
+        const latest = config();
+        if (!latest?.enabled || latest.updated !== current.updated || latest.rosterVersion !== current.rosterVersion ||
+            beijingDate(now()) !== day) {
+          state = 'stopped';
+          break;
+        }
+        await send(current, message.content, message.atUserIds);
         db.prepare('UPDATE payment_reminder_runs SET sent=? WHERE day=?').run(++sent, day);
       }
     } catch {
