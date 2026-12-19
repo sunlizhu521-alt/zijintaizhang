@@ -10,6 +10,7 @@ import SupplierTable from './SupplierTable.jsx';
 import { PaymentRecordsTable, ReviewTable, SupplierSearch, Trend } from './brief-sections.jsx';
 import DashboardDownload, { DashboardDownloadContext } from './DashboardDownload.jsx';
 import SourceFileDownload from './SourceFileDownload.jsx';
+import PaymentReminders from './PaymentReminders.jsx';
 import ManualEstimates from './ManualEstimates.jsx';
 
 const newFilters = () => ({ ...upcomingMonths(), supplier: '' });
@@ -21,6 +22,7 @@ export default function Dashboard({ user }) {
   const [tab, setTab] = useState('monthly');
   const [refresh, setRefresh] = useState(0);
   const [refreshedAt, setRefreshedAt] = useState(null);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   const [sourceFilesOpen, setSourceFilesOpen] = useState(false);
   const [reviewSelection, setReviewSelection] = useState(null);
   const query = queryString(filters);
@@ -40,7 +42,8 @@ export default function Dashboard({ user }) {
   const reviewTitle = reviewSelection && `${reviewSelection.month === 'period' ? '所选期间' : monthText(reviewSelection.month)} · ${reviewSelection.measure === 'paymentReviewCents' ? '付款待核对' : '申请待核对'}`;
 
   return <DashboardDownloadContext.Provider value={{ filters, allowed: can(user, 'export') && !rangeError }}><div className="page-stack dashboard-page">
-    <header className="page-heading brief-heading"><div>{view === 'ledger' && <button className="text-button back-brief" onClick={() => setView('brief')}>← 返回资金付款台账</button>}<h1>{view === 'brief' ? '资金付款台账' : '详细台账'}</h1><p className="subtitle">数据截至 {dateTime(data?.updatedAt || refreshedAt)}</p></div><div className="heading-actions"><button className="refresh-button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>刷新数据</button>{can(user, 'files') && can(user, 'download') && <button onClick={() => setSourceFilesOpen(true)}>下载底表</button>}{view === 'brief' ? <button className="primary" onClick={() => detail('monthly')}>查看详细台账 →</button> : <DashboardDownload label="下载全部结果" />}</div></header>
+    <header className="page-heading brief-heading"><div>{view === 'ledger' && <button className="text-button back-brief" onClick={() => setView('brief')}>← 返回资金付款台账</button>}<h1>{view === 'brief' ? '资金付款台账' : '详细台账'}</h1><p className="subtitle">数据截至 {dateTime(data?.updatedAt || refreshedAt)}</p></div><div className="heading-actions">{user.isAdmin && <button onClick={() => setRemindersOpen(true)}>钉钉提醒</button>}<button className="refresh-button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>刷新数据</button>{can(user, 'files') && can(user, 'download') && <button onClick={() => setSourceFilesOpen(true)}>下载底表</button>}{view === 'brief' ? <button className="primary" onClick={() => detail('monthly')}>查看详细台账 →</button> : <DashboardDownload label="下载全部结果" />}</div></header>
+    {remindersOpen && <PaymentReminders onClose={() => setRemindersOpen(false)} />}
     {sourceFilesOpen && <SourceFileDownload onClose={() => setSourceFilesOpen(false)} />}
     {reviewSelection && <Modal title={reviewTitle} onClose={() => setReviewSelection(null)} wide actions={<DashboardDownload options={reviewOptions} />}>
       <div className="pd-supplier-search"><label>供应商搜索<input type="search" placeholder="输入供应商名称" maxLength={500} value={reviewSelection.supplierSearch || ''} onChange={event => setReviewSelection(previous => ({ ...previous, supplierSearch: event.target.value }))} /></label></div>
@@ -50,9 +53,18 @@ export default function Dashboard({ user }) {
       <label>开始月份<input type="month" value={filters.from} max={filters.to || undefined} onChange={event => update('from', event.target.value)} /></label>
       <label>结束月份<input type="month" value={filters.to} min={filters.from || undefined} onChange={event => update('to', event.target.value)} /></label>
       <SupplierSearch options={data?.options?.suppliers || []} value={filters.supplier} onChange={value => update('supplier', value)} />
+      <button className="overdue-toggle" aria-pressed={filters.overdue === '1'} onClick={() => update('overdue', filters.overdue ? '' : '1')}>
+        <span aria-hidden="true">{filters.overdue ? '✓ ' : ''}</span>仅看已过原应付日未付
+      </button>
       <span className="range-label">{range}</span>
       {can(user, 'upload') && <button className="text-button" onClick={() => detail('review')}>预估录入</button>}
-    </div></section>
+    </div>
+      {filters.overdue && !loading && !rangeError && summary.overdueOnly && <div className="overdue-info" role="status">
+        <strong>截至 {summary.asOfDate} · {tab === 'pending' && view === 'ledger' ? '时间待定' : '所选期间'}</strong>
+        {tab !== 'pending' || view !== 'ledger' ? <button className="text-button" onClick={() => detail('applied')}>未付 {moneyInWan(summary.remainingCents)} 万元 · 查看 {data.records.length} 条付款明细 →</button> : null}
+        <span>只看原应付日早于今天的未付记录，已改期的请看谈判明细。群提醒优先按谈判日期。</span>
+      </div>}
+    </section>
     <ErrorNotice error={rangeError || error} />
     {!rangeError && view === 'ledger' && <>
       <nav className="tabs ledger-tabs" aria-label="台账页签">{tabs.map(([id, label]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}</nav>
@@ -68,7 +80,7 @@ export default function Dashboard({ user }) {
         {summary.applicationReviewCount > 0 && <button className="text-button" onClick={() => openReview('period', 'applicationReviewCents')}>申请待核对 {moneyInWan(summary.applicationReviewCents)} 万元 · {summary.applicationReviewCount} 笔 →</button>}
         <span className="unit-label">上方已付、未付及已申请未付为已确认金额</span>
       </div>}
-      {(summary.uncertainCount > 0 || summary.applicationReviewCount > 0 || summary.missingSourceCount > 0) && <div className="brief-data-note"><span>{summary.missingSourceCount > 0 ? '部分文件尚未上传。' : ''}{summary.uncertainCount > 0 || summary.applicationReviewCount > 0 ? '部分金额待核对。' : ''}</span><button className="text-button" onClick={() => detail('review')}>查看待核对 →</button></div>}
+      {(data.reviewIssues?.length > 0 || summary.uncertainCount > 0 || summary.applicationReviewCount > 0) && <div className="brief-data-note"><span>{!summary.overdueOnly && summary.missingSourceCount > 0 ? '部分文件尚未上传。' : ''}{data.reviewSuppliers?.length > 0 && `涉及 ${data.reviewSuppliers.length} 家供应商。`}{summary.uncertainCount > 0 || summary.applicationReviewCount > 0 ? '部分金额待核对。' : ''}</span><button className="text-button" onClick={() => detail('review')}>查看待核对 →</button></div>}
       <div className="brief-charts"><section className="panel top-suppliers"><div className="section-heading"><h2>{filters.from === upcomingMonths().from && filters.to === filters.from ? '本月待付 Top10' : '期间待付 Top10'}</h2><span className="unit-label">万元</span></div>
         {data.topSuppliers?.length ? <div className="top-table-scroll"><table aria-label="待付供应商 Top10"><thead><tr><th>供应商</th><th>未付金额</th></tr></thead><tbody>{data.topSuppliers.map(row => <tr key={row.supplier}><td><button className="text-button" onClick={() => { update('supplier', row.supplier); detail('suppliers'); }}>{row.supplier || '未填写供应商'}</button></td><td>{moneyInWan(row.unpaidCents)}</td></tr>)}</tbody></table></div> : <p className="brief-empty">暂无可确定的未付金额</p>}
         {summary.uncertainCount > 0 && <p className="muted compact-empty">待核对金额未参与排名</p>}

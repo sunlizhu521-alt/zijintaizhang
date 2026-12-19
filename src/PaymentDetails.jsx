@@ -19,7 +19,7 @@ function FieldsTable({ label, fields }) {
 function Evidence({ record, plan }) {
   return <div className="pd-evidence">
     <FieldsTable label="付款判定与来源" fields={[
-      ['付款时间', plan.paymentDates?.length ? plan.paymentDates.join('、') : '—'], ['判定依据', plan.paymentBasis],
+      ['原应付时间', record.originalDueDate], ['付款时间', plan.paymentDates?.length ? plan.paymentDates.join('、') : '—'], ['判定依据', plan.paymentBasis],
       ['供应商 / 付款主体', `${record.supplier || '—'} / ${record.payer || '—'}`],
       ['类别 / 跟单员', `${CATEGORIES[record.category] || '—'} / ${record.owner || '—'}`],
       ['摘要', record.summary], ['谈判明细', supplierRecordDetails(record).negotiation],
@@ -76,7 +76,7 @@ export default function PaymentDetails({ records = [], measure = 'totalCents', d
       <tbody>{rows.slice((page - 1) * 20, page * 20).map(row => <Fragment key={row.id}>
         <tr className={expanded === row.id ? 'pd-expanded-row' : undefined}>
           <th scope="row" className="pd-supplier">{row.record.supplier || '—'}</th>
-          <td>{row.record.owner || '—'}</td><td>{row.record.payer || '—'}</td><td>{CATEGORIES[row.record.category] || '—'}</td><td>{monthText(row.plan.month)}</td><td className="pd-description">{row.record.summary || '—'}{reviewing && <span className="cell-secondary pd-uncertain">核对：{(measure === 'paymentReviewCents' ? row.plan.paymentBasis : row.plan.applicationBasis) || '需确认已付、未付的对应金额，请查看原表依据。'}</span>}</td>
+          <td>{row.record.owner || '—'}</td><td>{row.record.payer || '—'}</td><td>{CATEGORIES[row.record.category] || '—'}</td><td>{monthText(row.plan.month)}{row.record.originalDueDate && <span className="cell-secondary">原应付 {row.record.originalDueDate}</span>}</td><td className="pd-description">{row.record.summary || '—'}{reviewing && <span className="cell-secondary pd-uncertain">核对：{(measure === 'paymentReviewCents' ? row.plan.paymentBasis : row.plan.applicationBasis) || '需确认已付、未付的对应金额，请查看原表依据。'}</span>}</td>
           {measures.map(([key]) => <td key={key} className={amountClass(key)}><Amount value={planAmount(row.plan, key)} /></td>)}
           <td>{detailButton(row)}</td>
         </tr>

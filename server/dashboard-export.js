@@ -3,7 +3,7 @@ import { CATEGORIES } from '../shared/constants.js';
 import { isInformationIssue } from '../shared/issue-level.js';
 import { detailRecords, paymentReviewAmount, applicationReviewAmount } from '../shared/payment-detail-selection.js';
 import { supplierRecordDetails } from '../shared/supplier-data.js';
-import { makeSheet, manualEstimateColumns, manualEstimateFields, writeAmountReviews } from './exports.js';
+import { makeSheet, manualEstimateColumns, manualEstimateFields, writeAmountReviews, overdueExport, formatOverdueExport } from './exports.js';
 import { paymentTableTotals } from './payment-table.js';
 
 const titles = { monthly: '月度付款汇总', pending: '时间待定付款汇总', suppliers: '供应商明细',
@@ -60,7 +60,7 @@ function writeSummary(book, title, table, pending) {
       !row.available ? '未上传' : amount((month === 'period' ? row.period : row.cells[month])[key]) ]),
       ...reviewCounts.map(([key]) => [`${month}:${key}`, !row.available ? '未上传' : (month === 'period' ? row.period : row.cells[month])[key]])])) })));
 }
-function writePlans(book, records) {
+function writePlans(book, records, overdue) {
   const rows = records.flatMap(record => selectedPlans(record).map(plan => ({ ...identity(record), month: monthText(plan.month),
     total: amount(plan.amountCents), paid: amount(plan.paidCents), unpaid: amount(plan.unpaidCents),
     unapplied: amount(plan.unappliedUnpaidCents), applied: amount(plan.appliedUnpaidCents),
@@ -74,7 +74,7 @@ function writePlans(book, records) {
   rows.push({ supplier: '合计', total: amount(totals.totalCents), paid: amount(totals.paidCents), unpaid: amount(totals.unpaidCents),
     unapplied: amount(totals.unappliedUnpaidCents), applied: amount(totals.appliedUnpaidCents),
     paymentReview: amount(totals.paymentReviewCents), applicationReview: amount(totals.applicationReviewCents) });
-  makeSheet(book, '付款金额明细', [...identityColumns, ['月份', 'month'], ['摘要', 'summary', 45],
+  makeSheet(book, '付款金额明细', [...identityColumns, ['月份', 'month'], ...overdue.dates, ['摘要', 'summary', 45],
     ['总金额（元）', 'total', 22], ['已付（元）', 'paid', 22], ['未付（元）', 'unpaid', 22], ['未提交申请单金额（元）', 'unapplied', 26],
     ['已申请未付（元）', 'applied', 24], ['谈判明细', 'negotiation', 55], ['付款日期', 'paymentDates', 28], ['付款判定依据', 'paymentBasis', 60],
     ['付款待核对金额（元）', 'paymentReview', 26], ['申请待核对金额（元）', 'applicationReview', 26],
@@ -82,25 +82,26 @@ function writePlans(book, records) {
     ['付款OA号', 'flowCode', 32], ['当前节点', 'currentNode', 24], ['贾总备注', 'jiaRemark', 45], ['孙立柱备注', 'remark', 45],
     ...sourceColumns, ['金额单元格', 'sourceCell'], ['备注', 'notes', 60]], rows);
 }
-function writePaymentRecords(book, records) {
+function writePaymentRecords(book, records, overdue) {
   const rows = records.map(record => ({ ...identity(record), total: amount(record.selectedPlanCents),
+    unpaid: amount(record.selectedUnpaidCents), negotiation: overdue.payments.length ? supplierRecordDetails(record).negotiation : '',
     applied: amount(record.selectedAppliedUnpaidCents), unapplied: amount(record.selectedUnappliedUnpaidCents),
     applicationLabel: applicationLabel(record.applicationState),
     paymentReview: amount(paymentTableTotals(selectedPlans(record)).paymentReviewCents),
     applicationReview: amount(paymentTableTotals(selectedPlans(record)).applicationReviewCents) }));
   const plans = records.flatMap(selectedPlans), totals = paymentTableTotals(plans);
-  rows.push({ supplier: '合计', total: amount(totals.totalCents), applied: amount(totals.appliedUnpaidCents), unapplied: amount(totals.unappliedUnpaidCents),
+  rows.push({ supplier: '合计', total: amount(totals.totalCents), unpaid: amount(totals.unpaidCents), applied: amount(totals.appliedUnpaidCents), unapplied: amount(totals.unappliedUnpaidCents),
     paymentReview: amount(totals.paymentReviewCents), applicationReview: amount(totals.applicationReviewCents) });
-  makeSheet(book, '付款明细', [...identityColumns, ['总金额（元）', 'total', 24], ['已申请未付（元）', 'applied', 24],
+  makeSheet(book, '付款明细', [...identityColumns, ['总金额（元）', 'total', 24], ...overdue.payments, ['已申请未付（元）', 'applied', 24],
     ['未申请金额（元）', 'unapplied', 24], ['付款待核对金额（元）', 'paymentReview', 26], ['申请待核对金额（元）', 'applicationReview', 26], ['是否提交申请单', 'applicationLabel'], ['原表申请状态', 'applicationStatus'],
     ['付款OA号', 'flowCode', 32], ['节点', 'currentNode', 24], ['申请判定依据', 'applicationBasis', 60], ...sourceColumns], rows);
 }
-function writeSuppliers(book, groups) {
+function writeSuppliers(book, groups, overdue) {
   makeSheet(book, '供应商汇总', [['供应商', 'supplier', 34], ['分类', 'categories', 45], ['期间金额（元）', 'total', 24],
     ['已付（元）', 'paid', 24], ['未付（元）', 'unpaid', 24], ['付款待核对金额（元）', 'paymentReview', 26], ['付款待核对笔数', 'uncertainCount', 22], ['月份', 'months', 32]], groups.map(group => ({ ...group,
     categories: group.categories.map(category => CATEGORIES[category]).join('、'), total: amount(group.amountCents),
     paid: amount(group.paidCents), unpaid: amount(group.unpaidCents), paymentReview: amount(paymentTableTotals(group.records.flatMap(selectedPlans)).paymentReviewCents), months: group.months.map(monthText).join('、') })));
-  makeSheet(book, '供应商付款明细', [...identityColumns, ['摘要', 'summary', 45], ['期间金额（元）', 'total', 24],
+  makeSheet(book, '供应商付款明细', [...identityColumns, ...overdue.dates, ['摘要', 'summary', 45], ['期间金额（元）', 'total', 24],
     ['已付（元）', 'paid', 24], ['未付（元）', 'unpaid', 24], ['谈判明细', 'negotiation', 55], ['是否分批', 'installmentFlag'], ['分几批', 'installmentCount'],
     ['申请时间', 'dates', 40], ['每批付款（元）', 'amounts', 40], ['是否申请', 'applicationStatus'], ['当前节点', 'currentNode', 24],
     ['是否支付', 'paymentStatus'], ['贾总备注', 'jiaRemark', 45], ['孙立柱备注', 'remark', 45], ['付款OA号', 'flowCode', 32], ...sourceColumns],
@@ -112,13 +113,14 @@ function writeSuppliers(book, groups) {
       amounts: details.installments.map((item, index) => `第${index + 1}笔：${amount(item.amountCents)}`).join('\n') };
   }));
 }
-function writeReviews(book, groups, issues) {
+function writeReviews(book, groups, issues, overdue) {
   makeSheet(book, '待核对供应商', [['供应商', 'supplier', 34], ['需要核对', 'reasons', 65], ['相关记录金额（元）', 'total', 26]],
     groups.map(group => ({ ...group, total: amount(group.totalCents), reasons: [...new Set(group.reviewIssues.map(issue => issue.title || issue.message))].join('\n') })));
-  makeSheet(book, '待核对明细', [...identityColumns, ['核对事项', 'reasons', 70], ...sourceColumns, ['原台账金额（元）', 'total', 24],
+  makeSheet(book, '待核对明细', [...identityColumns, ...overdue.payments, ['核对事项', 'reasons', 70], ...sourceColumns, ['原台账金额（元）', 'total', 24],
     ['原台账已付（元）', 'paid', 24], ['原台账剩余（元）', 'remaining', 24], ['余额不一致', 'mismatch'], ['是否提交申请单', 'applicationStatus'],
     ['付款OA号', 'flowCode', 32], ['当前节点', 'currentNode', 24], ['孙立柱备注', 'remark', 45]],
   groups.flatMap(group => group.records).map(record => ({ ...identity(record), total: amount(record.amountCents), paid: amount(record.paidCents),
+    unpaid: amount(record.selectedUnpaidCents), negotiation: supplierRecordDetails(record).negotiation,
     remaining: amount(record.reviewRemainingCents), mismatch: record.reviewBalanceMismatch ? '是' : '否', remark: supplierRecordDetails(record).remark,
     reasons: record.reviewIssues.map(issue => [issue.title, issue.message, issue.action].filter(Boolean).join('；')).join('\n') })));
   writeIssues(book, issues);
@@ -145,25 +147,26 @@ function writeEvidence(book, records) {
 
 export async function scopedDashboardExport(data, scope, filters = {}) {
   const book = new ExcelJS.Workbook(); book.creator = '资金台账';
+  const overdue = overdueExport(data.summary);
   const view = scope.exportView;
   let title = titles[view], records = [], groups;
   if (view === 'monthly' || view === 'pending') {
     const pending = view === 'pending';
     const table = pending ? data.pendingPaymentTable : data.paymentTable;
     records = pending ? data.pendingRecords : detailRecords(data.records, { categories: Object.keys(CATEGORIES), month: 'period', measure: 'totalCents' });
-    writeSummary(book, title, table, pending); writePlans(book, records);
+    writeSummary(book, title, table, pending); writePlans(book, records, overdue);
   } else if (view === 'suppliers' || view === 'pending-suppliers') {
     groups = view === 'pending-suppliers' ? data.pendingSupplierGroups : data.supplierGroups;
     if (Object.hasOwn(scope, 'detailSupplier')) groups = groups.filter(group => group.supplier === scope.detailSupplier);
-    records = groups.flatMap(group => group.records); writeSuppliers(book, groups);
+    records = groups.flatMap(group => group.records); writeSuppliers(book, groups, overdue);
   } else if (view === 'payments') {
-    records = data.records; writePaymentRecords(book, records);
+    records = data.records; writePaymentRecords(book, records, overdue);
   } else if (view === 'review') {
     groups = data.reviewSuppliers;
     if (Object.hasOwn(scope, 'detailSupplier')) groups = groups.filter(group => group.supplier === scope.detailSupplier);
     records = groups.flatMap(group => group.records);
     const keys = new Set(records.map(record => record.key));
-    writeReviews(book, groups, data.issues.filter(issue => !isInformationIssue(issue) && (!Object.hasOwn(scope, 'detailSupplier') || keys.has(issue.recordKey))));
+    writeReviews(book, groups, data.issues.filter(issue => !isInformationIssue(issue) && (!Object.hasOwn(scope, 'detailSupplier') || keys.has(issue.recordKey))), overdue);
   } else if (view === 'issues') writeIssues(book, data.issues.filter(issue => !isInformationIssue(issue)));
   else if (view === 'notices') writeIssues(book, data.issues.filter(isInformationIssue), '普通提示');
   else if (view === 'drilldown') {
@@ -178,7 +181,7 @@ export async function scopedDashboardExport(data, scope, filters = {}) {
       if (!records.length) invalid('该记录已不在当前下载范围，请刷新页面后重试。');
     }
     title = `${row.label}-${monthText(scope.detailMonth)}-${measures.find(([key]) => key === scope.measure)[1]}`;
-    writePlans(book, records);
+    writePlans(book, records, overdue);
   }
   if (records.length) writeEvidence(book, records);
   if (['monthly', 'pending', 'suppliers', 'pending-suppliers', 'payments'].includes(view)) writeAmountReviews(book, records);
@@ -186,6 +189,7 @@ export async function scopedDashboardExport(data, scope, filters = {}) {
     { name: '下载内容', value: title }, { name: '数据截至', value: data.updatedAt && Number.isFinite(Date.parse(data.updatedAt))
       ? new Date(data.updatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—' },
     { name: '筛选条件', value: Object.entries({ ...filters, ...scope }).map(([key, value]) => `${key}：${value}`).join('\n') },
+    ...overdue.notes,
     { name: '原记录数', value: records.length }, { name: '范围', value: '包含当前筛选范围的全部分页记录；不受当前页码及展开折叠影响。' },
     { name: '金额单位', value: '元，精确到分；网页以万元显示。有效零金额保留0，未知金额保留待核对。' },
     { name: '月份', value: '计划月份决定汇总月份；付款日期和申请日期仅作依据。月度汇总不含时间待定，时间待定单独下载。' },
@@ -197,5 +201,6 @@ export async function scopedDashboardExport(data, scope, filters = {}) {
     if (typeof cell.value === 'string') cell.value = text(cell.value);
     if (typeof cell.value === 'number') cell.numFmt = '0.00';
   })));
+  if (data.summary?.overdueOnly) formatOverdueExport(book);
   return { title, buffer: await book.xlsx.writeBuffer() };
 }

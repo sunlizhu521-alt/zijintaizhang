@@ -126,3 +126,29 @@ body:has(.funds-shell),body:has(.funds-auth){background:#F4F7FB}
 .download-error{font-size:12px;color:#b42318;max-width:280px;overflow-wrap:anywhere}
 @media(max-width:620px){.modal-download-heading{flex-wrap:wrap}.modal-heading-actions{margin-left:auto}.download-actions{gap:8px;justify-content:flex-end}}
 .source-file-table{min-width:680px}
+
+.brief-filter-fields .overdue-toggle{font-size:12px;min-height:35px}
+.brief-filter-fields .overdue-toggle[aria-pressed=true]{border-color:#bc6e19;background:#fff4e4;color:#894500}
+.overdue-info{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:12px;color:#6b7280}
+.overdue-info strong,.past-due{color:#985009}
+.overdue-info .text-button{font-size:12px;min-height:24px}
+.overdue-records table{min-width:1300px}
+.payment-records-scroll.overdue-records th:nth-child(n){width:auto}
+.payment-records-scroll.overdue-records th:nth-child(1){width:19%}
+.payment-records-scroll.overdue-records th:nth-child(2){width:13%}
+.payment-records-scroll.overdue-records th:nth-child(4){width:16%}
+.payment-records-scroll.overdue-records td:nth-child(4){white-space:pre-line}
+.payment-records-scroll.overdue-records th:nth-child(9){width:14%}
+.reminder-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.reminder-panel .section-heading,.reminder-panel p,.reminder-panel h2{margin:0}
+.reminder-panel h2{font-size:15px}
+.reminder-rows{max-height:44vh;overflow:auto}
+.reminder-rows table{min-width:900px;table-layout:fixed}
+.reminder-rows th,.reminder-rows td{white-space:normal;overflow-wrap:anywhere;font-size:12px;text-align:center;padding:9px 7px}
+.reminder-rows th{position:sticky;top:0;z-index:1;background:#f5f7fa}
+.reminder-rows th:first-child{width:21%}
+.reminder-rows th:nth-child(4){width:19%}
+.reminder-rows th:last-child:not(:nth-child(6)){width:19%}
+.robot-setup{display:flex;flex-wrap:wrap;gap:12px;align-items:end;background:#f5f9fa;border:1px solid #dbe9ec;padding:14px;border-radius:12px;font-size:13px}
+.robot-setup p{width:100%}
+.robot-setup label{flex:1 1 230px;min-width:0}

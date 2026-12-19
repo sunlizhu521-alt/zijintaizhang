@@ -18,6 +18,7 @@ import { initializeDelivery, createDeliveryRouter } from './delivery.js';
 import { initializeUdi, createUdiRouter } from './udi.js';
 import { UDI_BASE, UDI_TITLE } from '../shared/udi.js';
 import { audit, serializeAudit } from './db.js';
+import { createReminderService } from './reminder-service.js';
 import { buildDashboard } from './dashboard.js';
 import { runParser } from './parse-job.js';
 import { dashboardExport, logsExport } from './exports.js';
@@ -33,7 +34,7 @@ function requestEvent(req) {
 }
 function filtersFrom(query) {
   const filters = {};
-  for (const key of ['from', 'to', 'supplier', 'payer', 'owner', 'category', 'month']) {
+  for (const key of ['from', 'to', 'supplier', 'payer', 'owner', 'category', 'month', 'overdue']) {
     const value = query[key];
     if (value == null || value === '') continue;
     if (typeof value !== 'string' || value.length > 250) throw fail(400, '筛选条件无效');
@@ -77,7 +78,7 @@ function logQuery(db, query, all = false) {
     .all(...params, pageSize, all ? 0 : (page - 1) * pageSize).map(serializeAudit);
   return { items, total, page, pageSize };
 }
-export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault, udiAdminUserId } = {}) {
+export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault, udiAdminUserId, reminderOptions } = {}) {
   initializeStorage(db);
   initializePlanner(db);
   initializeDelivery(db);
@@ -131,6 +132,22 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
   api.use('/users', auth.userRouter);
   const permission = auth.requirePermission;
   api.use('/delivery', createDeliveryRouter(db, permission));
+  const reminders = createReminderService(db, reminderOptions);
+  app.locals.reminders = reminders;
+  api.get('/payment-reminders', auth.requireAdmin, (req, res) => {
+    const { messages, ...preview } = reminders.preview();
+    res.json({ ...reminders.status(), ...preview });
+  });
+  api.post('/payment-reminders/verify', auth.requireAdmin, async (req, res) => {
+    await reminders.verify(req.user.id, req.body);
+    audit(db, { ...requestEvent(req), kind: 'operation', action: '发送钉钉付款提醒群验证码', outcome: 'success' });
+    res.sendStatus(204);
+  });
+  api.post('/payment-reminders', auth.requireAdmin, (req, res) => {
+    const result = reminders.configure(req.user.id, req.body);
+    audit(db, { ...requestEvent(req), kind: 'operation', action: '设置钉钉付款提醒', outcome: 'success', details: { action: req.body.action } });
+    res.json(result);
+  });
   const dashboard = query => { const data = activeData(db); return buildDashboard(data.records, data.issues, data.slots, filtersFrom(query), data.manualUpdatedAt); };
   api.get('/dashboard', permission('dashboard'), (req, res) => res.json(dashboard(req.query)));
   api.get('/manual-estimates', permission('dashboard'), (req, res) => res.json(manualEstimates(db)));

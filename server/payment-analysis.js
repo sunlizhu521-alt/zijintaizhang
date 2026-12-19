@@ -1,9 +1,10 @@
+import { beijingDate } from './payment-dates.js';
 import { commentPaymentDates, commentPaymentState } from './payment-status.js';
 import { oaFlowKey } from './oa-parser.js';
 import { LEDGER_CATEGORIES } from '../shared/constants.js';
 
 const bad = message => Object.assign(new Error(message), { status: 400 });
-export const beijingDate = (now = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+export { beijingDate };
 export function analysisFilters(query, today = beijingDate()) {
   const filters = {};
   for (const key of ['year', 'supplier', 'payer', 'paymentCategory', 'detailMonth', 'detailSupplier', 'supplierSearch', 'flowCode', 'paymentState']) {

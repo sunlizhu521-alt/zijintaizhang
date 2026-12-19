@@ -2,6 +2,33 @@ import ExcelJS from 'exceljs';
 import { CATEGORIES } from '../shared/constants.js';
 import { isInformationIssue } from '../shared/issue-level.js';
 import { paymentReviewAmount, applicationReviewAmount } from '../shared/payment-detail-selection.js';
+import { supplierRecordDetails } from '../shared/supplier-data.js';
+
+export function overdueExport(summary) {
+  if (!summary?.overdueOnly) return { dates: [], payments: [], notes: [] };
+  const dates = [['原应付时间', 'originalDueDate', 20], ['超出天数', 'overdueDays']];
+  return { dates, payments: [...dates, ['未付（元）', 'unpaid', 22], ['谈判明细', 'negotiation', 55]],
+    notes: [{ name: '已过原应付日仍未付', value: `按北京时间 ${summary.asOfDate} 筛选，原应付日早于当天且仍有未付金额。\n排除未来月份分期。超出天数按原应付日计算，另有约定请对照谈判明细。` }] };
+}
+
+export function formatOverdueExport(book) {
+  book.eachSheet(sheet => {
+    sheet.eachRow(row => {
+      for (const column of sheet.columns) {
+        const cell = row.getCell(column.number);
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        if (row.number > 1 && column.key === 'originalDueDate' && cell.value) {
+          cell.value = new Date(cell.value);
+          cell.numFmt = 'yyyy-mm-dd';
+        } else if (typeof cell.value === 'string') {
+          const lines = cell.value.split('\n').reduce((n, line) =>
+            n + Math.max(1, Math.ceil(line.replace(/[^\x00-\x7f]/g, 'xx').length / (column.width - 2))), 0);
+          row.height = Math.max(row.height, Math.min(409, lines * 16 + 4));
+        }
+      }
+    });
+  });
+}
 
 export const manualEstimateColumns = [['来源类型', 'entryType'], ['预估计入方式', 'manualMode'], ['预估录入人', 'manualUpdatedBy'], ['预估录入日期', 'manualDate'], ['人工预估备注', 'manualNotes', 50]];
 export function manualEstimateFields(record) {
@@ -50,6 +77,7 @@ export function writeAmountReviews(book, records, name = '金额待核对明细'
 }
 export async function dashboardExport(data) {
   const book = new ExcelJS.Workbook(); book.creator = '资金台账';
+  const overdue = overdueExport(data.summary);
   const amount = cents => cents == null ? '待核对' : cents / 100;
   const metrics = [['totalCents', '合计'], ['paidCents', '已付'], ['unpaidCents', '未付'], ['unappliedUnpaidCents', '未提交申请单金额'],
     ['paymentReviewCents', '付款待核对金额'], ['applicationReviewCents', '申请待核对金额']];
@@ -80,6 +108,7 @@ export async function dashboardExport(data) {
   }
   const detailColumns = [
     ['类别', 'category'], ['供应商', 'supplier', 34], ['付款主体', 'payer', 24], ['跟单员', 'owner'],
+    ...overdue.dates,
     ['选定期间计划金额', 'plan', 24], ['原台账申请金额', 'amount', 24], ['原台账累计已付', 'paid', 24], ['原台账剩余金额', 'remaining', 24],
     ['计划月份', 'months', 28], ['流程号', 'flowCode', 30], ['流程状态', 'status'], ['申请状态', 'applicationStatus'],
     ['摘要', 'summary', 40], ['备注', 'notes', 60], ['来源文件', 'filename', 45], ['工作表', 'sourceSheet'], ['原始行', 'sourceRow'],
@@ -105,14 +134,17 @@ export async function dashboardExport(data) {
   writeAmountReviews(book, data.pendingRecords, '时间待定金额待核对');
   makeSheet(book, '付款明细', [
     ['供应商', 'supplier', 34], ['分类', 'category', 28], ['总金额（元）', 'total', 26],
+    ...overdue.payments,
     ['已申请未付金额（元）', 'appliedUnpaid', 26], ['未申请金额（元）', 'unappliedUnpaid', 26],
     ['是否提交申请单', 'applicationStatus', 24], ['申请单判定', 'applicationLabel', 20], ['付款OA号', 'flowCode', 30], ['节点', 'currentNode', 24],
     ['申请判定依据', 'applicationBasis', 55], ['来源工作表', 'sourceSheet', 24], ['原始行', 'sourceRow'],
     ...manualEstimateColumns,
   ], data.records.map(record => ({ ...record, ...manualEstimateFields(record), category: CATEGORIES[record.category], total: amount(record.selectedPlanCents),
+    unpaid: amount(record.selectedUnpaidCents), negotiation: data.summary.overdueOnly ? supplierRecordDetails(record).negotiation : '',
     applicationLabel: ({ applied: '已提交', unapplied: '未提交', partial: '部分已提交', review: '待核对' })[record.applicationState] || '—',
     appliedUnpaid: amount(record.selectedAppliedUnpaidCents), unappliedUnpaid: amount(record.selectedUnappliedUnpaidCents) })));
   makeSheet(book, '统计口径', [['项目', 'name', 26], ['金额或说明', 'value', 90]], [
+    ...overdue.notes,
     { name: '期间计划（含预估）', value: amount(data.summary.planCents) },
     { name: '期间已付', value: amount(data.summary.paidCents) },
     { name: '期间未付', value: amount(data.summary.remainingCents) },
@@ -140,6 +172,7 @@ export async function dashboardExport(data) {
   data.issues.filter(issue => isInformationIssue(issue) === informational).map(issue => ({ ...issue, relatedLocationsText: (issue.relatedLocations ?? []).map(location =>
     [location.filename, `${location.sourceSheet || ''}${location.sourceRow == null ? '' : ` 第${location.sourceRow}行`}`, location.supplier]
       .filter(Boolean).join(' · ')).join('\n') })));
+  if (data.summary.overdueOnly) formatOverdueExport(book);
   return book.xlsx.writeBuffer();
 }
 export async function logsExport(items) {

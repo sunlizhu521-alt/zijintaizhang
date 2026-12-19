@@ -1,4 +1,6 @@
 import ExcelJS from 'exceljs';
+import { parseDate } from './payment-dates.js';
+export { parseDate };
 import { isLegacyWorkbook, loadDeliveryWorkbook } from './delivery-workbook.js';
 import yauzl from 'yauzl';
 import { ALL_SLOTS, MAX_UPLOAD_BYTES, ORDER_SLOT, OA_SLOT, BUDGET_SLOT, PARSER_VERSION } from '../shared/constants.js';
@@ -138,32 +140,6 @@ export function parseMoney(value) {
   if (negative) cents = -cents;
   if (cents > BigInt(Number.MAX_SAFE_INTEGER) || cents < BigInt(Number.MIN_SAFE_INTEGER)) throw invalid('金额超过可安全计算范围。');
   return Number(cents);
-}
-
-export function parseDate(value, date1904 = false) {
-  if (value === null || value === undefined || value === '') return null;
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0 || value > 2958465) return null;
-    const serial = Math.floor(value);
-    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, serial < 60 ? 31 : 30);
-    value = new Date(epoch + serial * 86400000);
-  }
-  if (value instanceof Date) {
-    if (!Number.isFinite(value.getTime())) return null;
-    const date = value.toISOString().slice(0, 10);
-    return { date, month: date.slice(0, 7) };
-  }
-  const input = String(value).normalize('NFKC').trim().replace(/[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?$/, '');
-  const text = normalize(input);
-  if (/^\d{5}(?:\.\d+)?$/.test(text)) return parseDate(Number(text), date1904);
-  const match = text.match(/^(\d{4})[年/.-](\d{1,2})(?:[月/.-](\d{1,2}))?(?:日|月)?(?:周)?(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?$/);
-  if (!match) return null;
-  const year = Number(match[1]), month = Number(match[2]), day = match[3] ? Number(match[3]) : 1;
-  if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
-  const monthText = `${year}-${String(month).padStart(2, '0')}`;
-  return { date: match[3] ? `${monthText}-${String(day).padStart(2, '0')}` : monthText, month: monthText };
 }
 
 function headersOf(sheet) {
@@ -445,6 +421,7 @@ export async function parseWorkbook(buffer, { slotId, selectedSheets, allowLegac
         amountCents, paidCents, remainingCents, status, settled,
         applicationStatus: getText(['是否提交付款申请单', '是否已申请', '是否申请']),
         currentNode: getText(['当前节点']), dueDate: date?.date ?? null,
+        ...(category === 'normal_unreconciled' && workbook.properties.date1904 ? { date1904: true } : {}),
         ...(slotId === BUDGET_SLOT.id ? { budgetCategory: getText(['分类']), budgetPlannedDate: parseDate(valueOf(row.getCell(columnOf(headers, ['付款时间']))), workbook.properties.date1904)?.date ?? null } : {}),
         notes: notes.join('\n'), plans, raw, comments, ...(sourceCategory === 'negotiated' ? { applicationInstallments } : {}),
       });

@@ -1,3 +1,4 @@
+import { beijingDate, originalDueDate, unpaidByDate } from './payment-dates.js';
 import { CATEGORIES, LEDGER_CATEGORIES } from '../shared/constants.js';
 import { buildPaymentTable, paymentPlanTotals, paymentTableTotals } from './payment-table.js';
 import { describeReviewIssue } from './review-issues.js';
@@ -74,7 +75,7 @@ export function findDuplicateIssues(records) {
 }
 
 function validateFilters(filters) {
-  for (const name of ['from', 'to', 'month', 'supplier', 'payer', 'owner', 'category']) {
+  for (const name of ['from', 'to', 'month', 'supplier', 'payer', 'owner', 'category', 'overdue']) {
     if (filters[name] !== undefined && typeof filters[name] !== 'string') {
       throw Object.assign(new Error(`筛选条件 ${name} 格式不正确。`), { status: 400 });
     }
@@ -87,6 +88,9 @@ function validateFilters(filters) {
   }
   if (filters.from && filters.to && filters.from > filters.to) {
     throw Object.assign(new Error('开始月份不能晚于结束月份。'), { status: 400 });
+  }
+  if (filters.overdue && filters.overdue !== '1') {
+    throw Object.assign(new Error('到期筛选条件不正确。'), { status: 400 });
   }
   if (filters.category && !Object.hasOwn(CATEGORIES, filters.category)) {
     throw Object.assign(new Error('数据类别不正确。'), { status: 400 });
@@ -128,7 +132,7 @@ function supplierGroups(records) {
   });
 }
 
-export function buildDashboard(records, issues = [], slots = [], filters = {}, manualUpdatedAt) {
+export function buildDashboard(records, issues = [], slots = [], filters = {}, manualUpdatedAt, asOfDate = beijingDate()) {
   validateFilters(filters);
   // 仅收窄资金付款台账；文件管理和月度预算核对仍保留完整来源。
   const excludedRecords = records.filter(record => isLedgerPayerExcluded(record.payer));
@@ -142,12 +146,20 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}, m
     .map(issue => issue.relatedRecordKeys ? { ...issue, relatedRecordKeys: issue.relatedRecordKeys.filter(key => !excludedKeys.has(key)) } : issue);
   const relevant = records.filter(record => ['supplier', 'payer', 'owner', 'category'].every(name =>
     !filters[name] || normalize(record[name]) === normalize(filters[name])));
+  const overdueOnly = filters.overdue === '1';
   const pending = filters.month === 'pending';
   const monthMatches = month => pending ? month === null : month !== null &&
     (filters.month ? month === filters.month : (!filters.from || month >= filters.from) && (!filters.to || month <= filters.to));
   const select = matches => relevant.flatMap(record => {
     const plans = record.plans.filter(plan => matches(plan.month));
-    return plans.length ? [scopedRecord(record, plans)] : [];
+    if (!plans.length) return [];
+    const due = originalDueDate(record);
+    const overdue = due && due < asOfDate ? plans.filter(plan => unpaidByDate(record, plan, asOfDate)) : [];
+    if (overdueOnly && !overdue.length) return [];
+    const selected = scopedRecord(record, overdueOnly ? overdue : plans);
+    selected.originalDueDate = due;
+    selected.overdueDays = overdue.length ? (Date.parse(asOfDate) - Date.parse(due)) / 86400000 : null;
+    return [selected];
   });
   const selectedRecords = select(monthMatches);
   const pendingRecords = pending ? selectedRecords : select(month => month === null);
@@ -155,6 +167,7 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}, m
   const totals = paymentTableTotals(plans);
   const applicationReviewRecords = selectedRecords.filter(record => record.selectedPlans.some(plan => plan.applicationState === 'review' && plan.unappliedUnpaidCents === null));
   const summary = {
+    asOfDate, overdueOnly,
     planCents: totals.totalCents, paidCents: totals.paidCents, remainingCents: totals.unpaidCents,
     appliedUnpaidCents: totals.appliedUnpaidCents, unappliedUnpaidCents: totals.unappliedUnpaidCents,
     applicationReviewCount: totals.applicationReviewCount, applicationReviewCents: totals.applicationReviewCents,
@@ -188,8 +201,8 @@ export function buildDashboard(records, issues = [], slots = [], filters = {}, m
   // 从当前需核对记录重建重复提示，避免缓存仍将“不支付”记录列为关联项。
   const combinedIssues = [...issues.filter(issue => !['DUPLICATE_FLOW', 'POSSIBLE_DUPLICATE'].includes(issue.code)), ...findDuplicateIssues(reviewableRecords.filter(record => !record.manualEstimate)),
     ...applicationReviewRecords.map(record => issueFor(record, 'APPLICATION_PARTIAL_REVIEW', record.applicationBasis))].filter(issue =>
-    !issue.recordKey || relevantKeys.has(issue.recordKey));
-  for (const slot of slots) if (!slot.currentVersionId) combinedIssues.push({
+    issue.recordKey ? relevantKeys.has(issue.recordKey) : !overdueOnly);
+  for (const slot of slots) if (!overdueOnly && !slot.currentVersionId) combinedIssues.push({
     code: 'MISSING_FILE', severity: 'warning', message: `${slot.label}尚未上传有效文件，相关金额未包含该来源。`,
     slotId: slot.id, sourceSheet: '', sourceRow: null,
   });
