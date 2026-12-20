@@ -78,10 +78,12 @@ export function createReminderService(db, {
   }
   async function tick() {
     const time = now(), day = beijingDate(time);
+    // day 已是北京时间的日历日期，以 UTC 读取星期，避免依赖服务器本地时区。
+    if (new Date(day).getUTCDay() !== 3) return;
     const nine = Date.parse(day + 'T09:00:00+08:00');
     if (time.getTime() < nine || lastRun.get()?.day === day) return;
     const current = config();
-    // Activating after 09:00 starts tomorrow. Catch up an existing schedule after a restart.
+    // 周三 09:00 后新启用的从下周开始，已启用的仅在周三当天补检。
     if (!current?.enabled || Date.parse(current.updated) > nine) return;
     const digest = preview(day, current);
     const { messages, rows, review } = digest;

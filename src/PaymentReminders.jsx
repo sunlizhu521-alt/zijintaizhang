@@ -55,7 +55,7 @@ export default function PaymentReminders({ onClose }) {
       } else {
         await api('/payment-reminders', { method: 'POST', body: { action, ...fields } });
         changeStep(''); setRefresh(value => value + 1);
-        setNotice(action === 'mentions' ? '已保存 @ 跟单员名单，提醒开关保持不变。' : action === 'pause' ? '已暂停群提醒' : '已启用，下次北京时间 09:00 检查。');
+        setNotice(action === 'mentions' ? '已保存 @ 跟单员名单，提醒开关保持不变。' : action === 'pause' ? '已暂停群提醒' : '已启用，每周三 09:00（北京时间）检查。');
       }
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
@@ -76,7 +76,7 @@ export default function PaymentReminders({ onClose }) {
       <ErrorNotice error={error || failure} /><Notice>{notice}</Notice>
       {loading ? <Loading /> : data && <>
         <div className="section-heading">
-          <h2>{data.enabled ? '已启用' : data.configured ? '已暂停' : '未绑定'} · 每天 09:00（北京时间）</h2>
+          <h2>{data.enabled ? '已启用' : data.configured ? '已暂停' : '未绑定'} · 每周三 09:00（北京时间）</h2>
           <div className="download-actions">
             {data.configured && !step && <button disabled={busy} onClick={() => submit(data.enabled ? 'pause' : 'resume')}>{data.enabled ? '暂停提醒' : '恢复提醒'}</button>}
             {data.configured && (!step || step === 'mentions') && <button disabled={busy} aria-expanded={step === 'mentions'} onClick={() => changeStep(step ? '' : 'mentions')}>{step ? '收起 @ 设置' : '设置 @ 跟单员'}</button>}
@@ -105,7 +105,7 @@ export default function PaymentReminders({ onClose }) {
             <button className="primary" disabled={busy}>确认群并启用</button>
           </>}
         </form>}
-        <p className="unit-label">包含今天到期和以前未付的各月记录，付清后停止。谈判日期优先，日期或付款依据冲突时暂停该笔。群提醒不受页面筛选影响。</p>
+        <p className="unit-label">预览截至今天的到期未付款。每周三按当日数据汇总，付清后停止提醒。谈判日期优先，日期或付款依据冲突时暂停该笔。群提醒不受页面筛选影响。</p>
         {data.last && <p className="unit-label">最近一次 · {data.last.day} · {states[data.last.state]} · 已确认 {data.last.sent}/{data.last.batches} 条消息</p>}
         <div className="section-heading"><h2>{data.day} 提醒预览 · {data.rows.length} 笔</h2><button className="text-button" disabled={busy || step === 'mentions'} onClick={() => setRefresh(v => v + 1)}>刷新预览</button></div>
         <p className="unit-label">按已上传文件读取节点 · {data.schedule || '付款节奏未上传'} · {data.oa || 'OA 文件未上传，使用付款节奏中的节点'}</p>

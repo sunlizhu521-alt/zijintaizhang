@@ -18,7 +18,7 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'mock-payment-reminders-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'robot.json'), calls = [], recipients = [];
-  let time = new Date('2026-12-19T00:59:59Z'), fail = false;
+  let time = new Date('2026-12-23T00:59:59Z'), fail = false;
   const reminderOptions = {
     file, now: () => time,
     async send(robot, message, ids) {
@@ -97,7 +97,7 @@ test('验证码绑定到发起管理员，限时、限次且成功后不复用',
   await service.verify('A', credentials);
   const challenge = { action: 'bind', code: f.code() };
   assert.throws(() => service.configure('B', challenge), { status: 400 });
-  f.at('2026-12-19T01:09:59Z');
+  f.at('2026-12-23T01:09:59Z');
   assert.throws(() => service.configure('A', challenge), { status: 400 });
   await service.verify('A', credentials);
   for (let n = 0; n < 5; n++) assert.throws(() => service.configure('A', { action: 'bind', code: '000000' }), { status: 400 });
@@ -105,18 +105,18 @@ test('验证码绑定到发起管理员，限时、限次且成功后不复用',
   assert.equal(service.status().configured, false);
 });
 
-test('北京时间九点开始提醒，并行调度和重启不重复，付清后仅记录空结果', async t => {
+test('每周三北京时间九点开始提醒，并行调度和重启不重复，付清后仅记录空结果', async t => {
   const f = await fixture(t);
   const { versionId } = await f.app.upload('schedule', await syntheticSchedule(), f.admin);
   await f.bind();
   const service = f.service();
   const preview = (await f.preview()).data;
-  assert.equal(preview.day, '2026-12-19');
+  assert.equal(preview.day, '2026-12-23');
   assert.ok(preview.rows.length > 0);
   assert.equal(Object.hasOwn(preview, 'messages'), false);
   await service.tick();
   assert.equal(f.calls.length, 0);
-  f.at('2026-12-19T01:00:00Z');
+  f.at('2026-12-23T01:00:00Z');
   await Promise.all([service.tick(), f.service().tick(), service.tick()]);
   assert.equal(f.calls.length, 1);
   assert.match(f.calls[0], /合成供应商丙/);
@@ -134,28 +134,54 @@ test('北京时间九点开始提醒，并行调度和重启不重复，付清�
     plan.unpaidCents = 0;
   }
   f.app.db.prepare('UPDATE file_versions SET parsed_json=? WHERE id=?').run(JSON.stringify(parsed), versionId);
-  f.at('2026-12-20T01:00:00Z');
+  f.at('2026-12-30T01:00:00Z');
   await f.service().tick();
   const { last } = f.service().status();
-  assert.deepEqual([last.day, last.state, last.sent, last.items], ['2026-12-20', 'empty', 0, 0]);
+  assert.deepEqual([last.day, last.state, last.sent, last.items], ['2026-12-30', 'empty', 0, 0]);
   assert.equal(f.calls.length, 1);
 });
 
-test('暂停期间不发，九点后恢复次日生效，未确认送达不自动重发', async t => {
+test('仅在北京时间周三提醒，跨年仍未付下周再提醒，非周三可预览但不补发', async t => {
+  const f = await fixture(t);
+  await f.app.upload('schedule', await syntheticSchedule(), f.admin);
+  await f.bind();
+  const service = f.service();
+  // 上个周三未启动，周四零时重启时 UTC 日期仍为周三。
+  f.at('2026-12-23T16:00:00Z');
+  await service.tick();
+  assert.ok((await f.preview()).data.rows.length > 0);
+  for (let day = 24; day <= 29; day++) {
+    f.at(`2026-12-${day}T01:00:00Z`);
+    await service.tick();
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(service.status().last, null);
+  for (const day of ['2026-12-30', '2027-01-06']) {
+    f.at(day + 'T01:00:00Z');
+    await service.tick();
+    assert.equal(service.status().last.day, day);
+    assert.equal(service.status().last.state, 'sent');
+    f.at(day + 'T15:59:59Z');
+    await service.tick();
+  }
+  assert.equal(f.calls.length, 2);
+});
+
+test('暂停期间不发，周三九点后恢复下周三生效，未确认送达不自动重发', async t => {
   const f = await fixture(t);
   await f.app.upload('schedule', await syntheticSchedule(), f.admin);
   await f.bind();
   await f.post({ action: 'pause' });
-  f.at('2026-12-19T01:01:00Z');
+  f.at('2026-12-23T01:01:00Z');
   await f.service().tick();
   await f.post({ action: 'resume' });
   await f.service().tick();
   assert.equal(f.calls.length, 0);
   f.failSend(true);
-  f.at('2026-12-20T01:10:00Z');
+  f.at('2026-12-30T01:10:00Z');
   await f.service().tick();
   const { last } = f.service().status();
-  assert.deepEqual([last.day, last.state, last.sent], ['2026-12-20', 'unconfirmed', 0]);
+  assert.deepEqual([last.day, last.state, last.sent], ['2026-12-30', 'unconfirmed', 0]);
   await f.app.restart();
   f.failSend(false);
   await f.service().tick();
@@ -173,7 +199,7 @@ test('名单配置仅限已绑定群，不触发发送或改变启用时间，�
   await f.post({ action: 'pause' });
   assert.equal((await update([member])).data.enabled, false);
   await f.post({ action: 'resume' });
-  f.at('2026-12-19T01:01:00Z');
+  f.at('2026-12-23T01:01:00Z');
   const saved = await update([member]);
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.data.mentionNames, ['乙']);
