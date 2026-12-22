@@ -64,6 +64,18 @@
 
 新页面继续请求 `/zijintaizhang/api`，保持既有会话 Cookie 路径；`GET /orders` 返回订单槽位，上传和历史操作复用 `/files/kingdee_orders/...`。首次发布需在现有 HTTPS server 中增加 `deploy/nginx-location.conf.example` 的 `/caigoudingdangenjin` 两个 location，校验配置后 reload；不新增端口、证书或账号。
 
+## 履约订单跟进
+
+[正式入口](https://129.211.9.242/zijintaizhang/dingdanlvyue/) · [履约代码和演示说明](https://github.com/sunlizhu521-alt/dingdanlvyue)
+
+首次拉取或更新宿主后运行 `git submodule update --init --recursive`，使用提交固定的履约版本。模块沿用资金台账登录，具有独立业务授权。首次启用时用已核验的管理员标识和姓名双重匹配并固定关联，不复制密码。生产环境只读采购跟单进度系统的已生效维度，首次只填空表。此后手动同步需预览确认。演示仅运行在本机，重启清空。
+
+```sh
+node --test server/dingdanlvyue/test/*.test.js
+npm run build
+npm run demo:fulfillment
+```
+
 ## 供应商交付管理
 
 独立入口：<https://129.211.9.242/gongyingshangjiaofu/>，与资金台账并列。沿用已有账号、看板、文件、上传、恢复和导出权限；不新增账号或开放业务数据。三个独立槽位为金蝶采购订单、采购入库单、收料通知单，不参与资金统计，也不覆盖采购订单跟进页面的归档文件。

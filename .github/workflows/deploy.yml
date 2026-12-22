@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -43,7 +44,10 @@ jobs:
           npm ci --omit=dev --ignore-scripts
           export RELEASE_STAGE="$RUNNER_TEMP/zijintaizhang-$GITHUB_SHA"
           mkdir -p "$RELEASE_STAGE/runtime"
-          cp -R dist server shared scripts node_modules "$RELEASE_STAGE/"
+          cp -R dist shared scripts node_modules "$RELEASE_STAGE/"
+          mkdir -p "$RELEASE_STAGE/server/dingdanlvyue"
+          cp server/*.js "$RELEASE_STAGE/server/"
+          cp -R server/dingdanlvyue/{server,shared} "$RELEASE_STAGE/server/dingdanlvyue/"
           cp package.json package-lock.json ecosystem.config.cjs "$RELEASE_STAGE/"
           rm -rf "$RELEASE_STAGE/node_modules/.bin"
           if [ -n "$(find "$RELEASE_STAGE" -type l -print -quit)" ]; then
@@ -159,6 +163,19 @@ jobs:
           import fs from 'node:fs';
           const html = fs.readFileSync(`${process.env.RUNNER_TEMP}/zijintaizhang-home.html`, 'utf8');
           if (!html.includes('<title>资金台账</title>') || !html.includes('/zijintaizhang/assets/')) throw new Error('Public homepage check failed');
+          NODE
+          node --input-type=module <<'NODE'
+          const base = 'https://129.211.9.242/zijintaizhang/';
+          const get = path => fetch(base + path, { signal: AbortSignal.timeout(20000) });
+          const health = await (await get('api/fulfillment/health')).json();
+          if (health.app !== 'dingdanlvyue' || health.status !== 'ok' || health.release !== process.env.GITHUB_SHA)
+            throw Error('Fulfillment activation check failed');
+          const page = await get('dingdanlvyue/');
+          if (!page.ok || !(await page.text()).includes('<title>履约订单跟进</title>')) throw Error('Fulfillment homepage check failed');
+          for (const path of ['dashboard','admin','files','export']) {
+            if ((await get('api/fulfillment/' + path)).status !== 401) throw Error('Fulfillment authentication required');
+          }
+          console.log('Fulfillment release verified. Dimension readiness:', health.dimensions);
           NODE
           curl --fail --silent --show-error --max-time 15 \
             'https://129.211.9.242/gongyingshangjiaofu/' > "$RUNNER_TEMP/delivery-home.html"

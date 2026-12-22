@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { isValidPassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MESSAGE } from '../shared/password.js';
 import { api, setCsrfToken } from './api.js';
 import { can } from './format.js';
@@ -9,10 +9,13 @@ import System from './System.jsx';
 import Delivery from './Delivery.jsx';
 import PaymentAnalysis from './PaymentAnalysis.jsx';
 
+import { FULFILLMENT_PATH } from '../server/dingdanlvyue/shared/fulfillment.js';
+const Fulfillment = lazy(() => import('../server/dingdanlvyue/src/Fulfillment.jsx'));
+const fulfillmentPage = window.location.pathname.replace(/\/$/, '') === FULFILLMENT_PATH;
 const ordersPage = window.location.pathname.replace(/\/$/, '') === '/caigoudingdangenjin';
 const deliveryPage = window.location.pathname.replace(/\/$/, '') === '/gongyingshangjiaofu';
-const appTitle = deliveryPage ? '供应商交付管理' : ordersPage ? '采购订单跟进' : '资金台账';
-const authClass = deliveryPage ? 'auth-page delivery-auth' : ordersPage ? 'auth-page' : 'auth-page funds-auth';
+const appTitle = fulfillmentPage ? '履约订单跟进' : deliveryPage ? '供应商交付管理' : ordersPage ? '采购订单跟进' : '资金台账';
+const authClass = fulfillmentPage ? 'auth-page fulfillment-auth' : deliveryPage ? 'auth-page delivery-auth' : ordersPage ? 'auth-page' : 'auth-page funds-auth';
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -43,6 +46,13 @@ export default function App() {
   if (!session?.user) return <Login onLogin={loggedIn} sessionError={error} />;
   const user = session.user;
   if (user.mustChangePassword) return <div className={authClass}><section className="auth-card"><Brand /><h1>请设置自己的密码</h1><p className="subtitle">首次登录或管理员重置后，需要修改密码才能使用系统。</p><PasswordForm onSaved={loggedIn} /><button className="text-button auth-logout" onClick={logout} disabled={loggingOut}>退出登录</button><ErrorNotice error={error} /></section></div>;
+  if (fulfillmentPage) return <Suspense fallback={<Loading/>}>
+    <Fulfillment key={user.id} user={user} onPassword={() => setChangingPassword(true)} onLogout={logout} loggingOut={loggingOut} sessionError={error}/>
+    {changingPassword && <Modal title="修改登录密码" onClose={() => setChangingPassword(false)}>
+      <Notice>如使用资金台账的同一账号，修改后的密码将同时生效。</Notice>
+      <PasswordForm onSaved={result => { loggedIn(result); setChangingPassword(false); }}/>
+    </Modal>}
+  </Suspense>;
   if (deliveryPage) return <div className="delivery-shell"><Delivery user={user} onPassword={() => setChangingPassword(true)} onLogout={logout} loggingOut={loggingOut} sessionError={error} />{changingPassword && <Modal title="修改密码" onClose={() => setChangingPassword(false)}><PasswordForm onSaved={result => { loggedIn(result); setChangingPassword(false); }} /></Modal>}</div>;
   const navigation = ordersPage ? (can(user, 'files') ? [{ id: 'orders', label: '采购订单跟进', mark: '▤' }] : []) : [
     ...(can(user, 'dashboard') ? [{ id: 'dashboard', label: '资金付款台账', mark: '▥' }, { id: 'payment-analysis', label: '资金付款分析', mark: '▥' }] : []),
@@ -58,7 +68,7 @@ export default function App() {
   </div>;
 }
 
-function Brand() { return <div className="brand"><span className="brand-mark" aria-hidden="true">{deliveryPage ? '▥' : ordersPage ? '▤' : '¥'}</span><span>{appTitle}<small>{deliveryPage ? '订单 · 生产 · 交付' : ordersPage ? '金蝶采购订单' : '付款计划管理'}</small></span></div>; }
+function Brand() { return <div className="brand"><span className="brand-mark" aria-hidden="true">{fulfillmentPage ? '✓' : deliveryPage ? '▥' : ordersPage ? '▤' : '¥'}</span><span>{appTitle}<small>{fulfillmentPage ? '采购 · 收料 · 入库' : deliveryPage ? '订单 · 生产 · 交付' : ordersPage ? '金蝶采购订单' : '付款计划管理'}</small></span></div>; }
 
 function Login({ onLogin, sessionError }) {
   const [initialized, setInitialized] = useState(null);
@@ -73,7 +83,7 @@ function Login({ onLogin, sessionError }) {
     catch (err) { setError(err); setPassword(''); }
     finally { setBusy(false); }
   }
-  return <div className={authClass}><section className="auth-card"><Brand /><h1>登录{appTitle}</h1><p className="subtitle">{deliveryPage || ordersPage ? '使用资金台账的账号登录，沿用现有操作权限。' : '使用管理员为你创建的账号登录。'}</p><ErrorNotice error={error || sessionError} />{initialized === false ? <Notice>系统尚未初始化。请管理员先在服务器完成首个账号设置，随后刷新本页。</Notice> : initialized == null && !error ? <Loading /> : <form onSubmit={submit} className="form-stack"><label>账号<input required name="username" autoComplete="username" maxLength={64} value={username} onChange={event => setUsername(event.target.value)} autoFocus /></label><label>密码<input type="password" required name="password" autoComplete="current-password" maxLength={PASSWORD_MAX_LENGTH * 2} value={password} onChange={event => setPassword(event.target.value)} /></label><button className="primary login-button" disabled={busy}>{busy ? '正在登录…' : '登录'}</button></form>}<p className="auth-footnote">文件、版本和操作记录在服务器保存。</p></section></div>;
+  return <div className={authClass}><section className="auth-card"><Brand /><h1>登录{appTitle}</h1><p className="subtitle">{fulfillmentPage ? '使用已开通履约权限的资金台账账号或履约专用账号。' : deliveryPage || ordersPage ? '使用资金台账的账号登录，沿用现有操作权限。' : '使用管理员为你创建的账号登录。'}</p><ErrorNotice error={error || sessionError} />{initialized === false ? <Notice>系统尚未初始化。请管理员先在服务器完成首个账号设置，随后刷新本页。</Notice> : initialized == null && !error ? <Loading /> : <form onSubmit={submit} className="form-stack"><label>账号<input required name="username" autoComplete="username" maxLength={64} value={username} onChange={event => setUsername(event.target.value)} autoFocus /></label><label>密码<input type="password" required name="password" autoComplete="current-password" maxLength={PASSWORD_MAX_LENGTH * 2} value={password} onChange={event => setPassword(event.target.value)} /></label><button className="primary login-button" disabled={busy}>{busy ? '正在登录…' : '登录'}</button></form>}<p className="auth-footnote">文件、版本和操作记录在服务器保存。</p></section></div>;
 }
 
 export function PasswordForm({ onSaved }) {

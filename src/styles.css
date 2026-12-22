@@ -22,3 +22,7 @@ details>summary{cursor:pointer;color:#586574;font-size:12px;padding:3px 0}
 
 .section-collapse>summary{color:inherit;font-size:17px;padding:0}.section-collapse>summary h2{display:inline}.section-collapse[open]>summary{margin-bottom:16px}.collapse-note{font-size:12px;color:var(--muted);margin-bottom:16px}
 .dashboard-page{gap:16px}.dashboard-page>.page-heading h1{margin:0}.dashboard-page .section-heading p{font-size:11px}.dashboard-page .filter-caption{margin-top:9px}
+
+.fulfillment-auth{--accent:#087e86;--accent-soft:#e5f7f7;background:linear-gradient(130deg,#e6f3f4,#f7f9fc 58%,#ebf1f9)}
+.fulfillment-auth .brand-mark,.fulfillment-auth button.primary{background:#087e86;border-color:#087e86}
+.fulfillment-auth button.primary:hover:not(:disabled){background:#076771;border-color:#076771}

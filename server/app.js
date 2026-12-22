@@ -12,6 +12,9 @@ import { validateBudgetOptions } from './monthly-budget.js';
 import { budgetExport } from './budget-export.js';
 import { buildPaymentAnalysis, oaFlowList } from './payment-analysis.js';
 import { paymentAnalysisExport, oaFlowsExport } from './payment-analysis-export.js';
+import { createFulfillmentRouter } from './dingdanlvyue/server/fulfillment.js';
+import { fulfillmentHealth } from './dingdanlvyue/server/activation.js';
+import { FULFILLMENT_PATH } from './dingdanlvyue/shared/fulfillment.js';
 import { createAuth } from './auth.js';
 import { initializePlanner, createPlannerRouter } from './planner.js';
 import { initializeDelivery, createDeliveryRouter } from './delivery.js';
@@ -78,13 +81,13 @@ function logQuery(db, query, all = false) {
     .all(...params, pageSize, all ? 0 : (page - 1) * pageSize).map(serializeAudit);
   return { items, total, page, pageSize };
 }
-export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault, udiAdminUserId, reminderOptions } = {}) {
+export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = '', trustProxy = false, distDir = distDefault, udiAdminUserId, reminderOptions, fulfillmentOptions } = {}) {
   initializeStorage(db);
   initializePlanner(db);
   initializeDelivery(db);
   initializeUdi(db);
   const app = express(); app.disable('x-powered-by'); app.set('trust proxy', trustProxy);
-  const auth = createAuth(db, { secureCookies });
+  const auth = createAuth(db, { secureCookies, cookieName: fulfillmentOptions?.demo ? 'ff_demo_session' : undefined });
   app.use(helmet({ contentSecurityPolicy: { directives: {
     defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"],
     imgSrc: ["'self'", 'data:'], connectSrc: ["'self'"], objectSrc: ["'none'"],
@@ -125,9 +128,17 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     next();
   });
   api.get('/health', (req, res) => res.json({ status: 'ok', app: 'zijintaizhang', release: process.env.RELEASE_SHA || 'local' }));
+  api.get('/fulfillment/health', (_req, res) => res.json(fulfillmentHealth(db, fulfillmentOptions)));
   api.use(auth.csrfProtection);
   api.use('/auth', auth.router);
   api.use(auth.authenticate);
+  api.use('/fulfillment', createFulfillmentRouter(db, fulfillmentOptions));
+  api.use((req, _res, next) => {
+    if (db.prepare('SELECT 1 FROM ff_access WHERE user_id=? AND dedicated=1').get(req.user.id)) {
+      throw fail(403, '此账号仅限履约订单跟进使用');
+    }
+    next();
+  });
   api.use('/planner', createPlannerRouter(db));
   api.use('/users', auth.userRouter);
   const permission = auth.requirePermission;
@@ -301,6 +312,13 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
     app.get(/^\/gongyingshangjiaofu\/?$/, (req, res) => {
       if (!req.path.endsWith('/')) return res.redirect(308, '/gongyingshangjiaofu/');
       res.set('Cache-Control', 'no-store').type('html').send(deliveryHtml);
+    });
+    const fulfillmentHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8')
+      .replace(/<title>[^<]*<\/title>/, '<title>履约订单跟进</title>')
+      .replace(/(<meta\s+name="description"\s+content=")[^"]*(")/, '$1采购交付、项目进度及配件需求跟进$2');
+    app.get(FULFILLMENT_PATH, (req, res) => {
+      if (!req.path.endsWith('/')) return res.redirect(308, FULFILLMENT_PATH + '/');
+      res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(fulfillmentHtml);
     });
     const udiHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8')
       .replace(/<title>[^<]*<\/title>/, `<title>${UDI_TITLE}</title>`)
