@@ -13,6 +13,7 @@ import { budgetExport } from './budget-export.js';
 import { buildPaymentAnalysis, oaFlowList } from './payment-analysis.js';
 import { paymentAnalysisExport, oaFlowsExport } from './payment-analysis-export.js';
 import { createFulfillmentRouter } from './dingdanlvyue/server/fulfillment.js';
+import { createPartsReminders } from './dingdanlvyue/server/parts-reminders.js';
 import { fulfillmentHealth } from './dingdanlvyue/server/activation.js';
 import { FULFILLMENT_PATH } from './dingdanlvyue/shared/fulfillment.js';
 import { createAuth } from './auth.js';
@@ -132,7 +133,9 @@ export function createApp({ db, ratingDb, secureCookies = false, publicOrigin = 
   api.use(auth.csrfProtection);
   api.use('/auth', auth.router);
   api.use(auth.authenticate);
-  api.use('/fulfillment', createFulfillmentRouter(db, fulfillmentOptions));
+  const partsReminders = createPartsReminders(db, fulfillmentOptions?.partsReminderOptions);
+  app.locals.partsReminders = partsReminders;
+  api.use('/fulfillment', createFulfillmentRouter(db, { ...fulfillmentOptions, partsReminders }));
   api.use((req, _res, next) => {
     if (db.prepare('SELECT 1 FROM ff_access WHERE user_id=? AND dedicated=1').get(req.user.id)) {
       throw fail(403, '此账号仅限履约订单跟进使用');

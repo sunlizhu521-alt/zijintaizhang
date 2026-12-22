@@ -21,6 +21,9 @@ const fulfillmentOptions = production ? activateFulfillment(db, {
   userId: process.env.FULFILLMENT_ADMIN_USER_ID || process.env.UDI_ADMIN_USER_ID,
   expectedName: '孙立柱', dimensionFile: process.env.FULFILLMENT_DIMENSION_FILE,
 }) : { adminUserId: process.env.FULFILLMENT_ADMIN_USER_ID };
+if (fulfillmentOptions.adminUserId) {
+  fulfillmentOptions.partsReminderOptions = { file: path.join(dataDir, 'parts-robot.json') };
+}
 const app = createApp({ db, ratingDb, fulfillmentOptions, reminderOptions: { file: path.join(dataDir, 'payment-robot.json') }, secureCookies: production, publicOrigin: origin,
   trustProxy: process.env.TRUST_PROXY === 'loopback' ? 'loopback' : false, udiAdminUserId: process.env.UDI_ADMIN_USER_ID });
 const server = app.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`资金台账：http://127.0.0.1:${port}/zijintaizhang/`));
@@ -30,7 +33,10 @@ const cleanup = setInterval(() => {
   pruneLogs(ratingDb);
   db.prepare('DELETE FROM upload_drafts WHERE created_at < ?').run(new Date(Date.now() - 3600_000).toISOString());
 }, 86400_000).unref();
-const checkReminders = () => app.locals.reminders.tick().catch(() => console.error('钉钉付款提醒检查失败，请核对台账或配置。'));
+const checkReminders = () => {
+  app.locals.reminders.tick().catch(() => console.error('钉钉付款提醒检查失败，请核对台账或配置。'));
+  app.locals.partsReminders.tick().catch(() => console.error('钉钉配件提醒检查失败，请核对配件总表或配置。'));
+};
 const reminderTimer = setInterval(checkReminders, 30000).unref();
 checkReminders();
 function stop() { clearInterval(reminderTimer); clearInterval(cleanup); server.close(() => { db.close(); ratingDb.close(); process.exit(0); }); }
